@@ -52,6 +52,15 @@ CREATE TABLE IF NOT EXISTS public.farmers (
 -- Drop pan_number if it exists (legacy)
 ALTER TABLE public.farmers DROP COLUMN IF EXISTS pan_number;
 
+-- Farmers Near Me / by location: location columns
+ALTER TABLE public.farmers
+  ADD COLUMN IF NOT EXISTS latitude NUMERIC,
+  ADD COLUMN IF NOT EXISTS longitude NUMERIC,
+  ADD COLUMN IF NOT EXISTS village TEXT,
+  ADD COLUMN IF NOT EXISTS district TEXT,
+  ADD COLUMN IF NOT EXISTS state TEXT,
+  ADD COLUMN IF NOT EXISTS city TEXT;
+
 -- 6. products table (when seller adds a product)
 CREATE TABLE IF NOT EXISTS public.products (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -113,6 +122,17 @@ CREATE TABLE IF NOT EXISTS public.farmer_feedback (
   created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
 );
 
+-- Enquiries (Send Enquiry from product cards)
+CREATE TABLE IF NOT EXISTS public.enquiries (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id UUID REFERENCES public.products(id) ON DELETE CASCADE NOT NULL,
+  farmer_id UUID REFERENCES public.farmers(id) ON DELETE CASCADE NOT NULL,
+  consumer_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  guest_email TEXT,
+  message TEXT NOT NULL,
+  created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+);
+
 -- Enable RLS
 ALTER TABLE public.user_roles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
@@ -121,6 +141,15 @@ ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.prime_memberships ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.product_feedback ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.farmer_feedback ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.enquiries ENABLE ROW LEVEL SECURITY;
+
+-- RLS: enquiries
+DROP POLICY IF EXISTS "Anyone can insert enquiries" ON public.enquiries;
+CREATE POLICY "Anyone can insert enquiries" ON public.enquiries FOR INSERT WITH CHECK (true);
+DROP POLICY IF EXISTS "Farmers can view enquiries for their products" ON public.enquiries;
+CREATE POLICY "Farmers can view enquiries for their products" ON public.enquiries FOR SELECT USING (
+  EXISTS (SELECT 1 FROM public.farmers f WHERE f.id = enquiries.farmer_id AND f.user_id = auth.uid())
+);
 
 -- Triggers
 CREATE OR REPLACE FUNCTION public.update_updated_at()
@@ -154,7 +183,7 @@ CREATE POLICY "Farmers can update their own profile" ON public.farmers FOR UPDAT
 
 -- RLS: products (seller adds product)
 DROP POLICY IF EXISTS "Anyone can view active products" ON public.products;
-CREATE POLICY "Anyone can view active products" ON public.products FOR SELECT USING (is_active = true);
+CREATE POLICY "Anyone can view active products" ON public.products FOR SELECT USING ((is_active = true) OR (is_active IS NULL));
 DROP POLICY IF EXISTS "Farmers can view their own products" ON public.products;
 CREATE POLICY "Farmers can view their own products" ON public.products FOR SELECT USING (
   EXISTS (SELECT 1 FROM public.farmers f WHERE f.id = products.farmer_id AND f.user_id = auth.uid())
@@ -175,6 +204,8 @@ CREATE POLICY "Farmers can delete their products" ON public.products FOR DELETE 
 -- Other policies (profiles, prime_memberships, feedback) - keep minimal for this setup
 DROP POLICY IF EXISTS "Users can view their own profile" ON public.profiles;
 CREATE POLICY "Users can view their own profile" ON public.profiles FOR SELECT USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users can insert their own profile" ON public.profiles;
+CREATE POLICY "Users can insert their own profile" ON public.profiles FOR INSERT WITH CHECK (auth.uid() = user_id);
 DROP POLICY IF EXISTS "Users can update their own profile" ON public.profiles;
 CREATE POLICY "Users can update their own profile" ON public.profiles FOR UPDATE USING (auth.uid() = user_id);
 

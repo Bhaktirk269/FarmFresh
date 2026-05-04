@@ -16,6 +16,12 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
+import type { Database } from "@/integrations/supabase/types";
+import { uploadProductMediaFiles } from "@/lib/uploadProductMedia";
+import { navigateToFarmerDashboard, notifyFarmerProfileSaved } from "@/lib/farmerDashboardNavigation";
+import { MAIZE_KARNATAKA_TYPES } from "@/data/maizeKarnataka";
+
+type FarmersInsert = Database["public"]["Tables"]["farmers"]["Insert"];
 
 // Category-specific specifications: wheat specs show ONLY when category is "wheat"; other categories get their own specs.
 type SpecOption = { value: string; label: string };
@@ -194,6 +200,41 @@ const SPECS_BY_CATEGORY: Record<string, SpecGroup[]> = {
       { value: "90-kg", label: "90 kg" }, { value: "5-kg", label: "5 kg" }, { value: "1000-kg", label: "1000 kg" },
     ]},
   ],
+  // Maize (Karnataka types): pick variety, then grade / packaging etc.
+  maize: [
+    {
+      key: "maizeType",
+      label: "Maize type — which one are you listing?",
+      important: true,
+      type: "radio",
+      options: MAIZE_KARNATAKA_TYPES.map((t) => ({
+        value: t.id,
+        label: `${t.emoji} ${t.shortLabel}`,
+      })),
+    },
+    { key: "grade", label: "Grade", important: true, type: "radio", options: [
+      { value: "premium", label: "Premium" }, { value: "food-grade", label: "Food Grade" }, { value: "a-grade", label: "A Grade" },
+      { value: "b-grade", label: "B Grade" }, { value: "standard", label: "Standard" }, { value: "other", label: "Other" },
+    ]},
+    { key: "cultivationType", label: "Cultivation Type", important: true, type: "radio", options: [
+      { value: "inorganic", label: "Inorganic" }, { value: "organic", label: "Organic" }, { value: "natural", label: "Natural" }, { value: "other", label: "Other" },
+    ]},
+    { key: "season", label: "Season", type: "radio", options: [
+      { value: "kharif", label: "Kharif" }, { value: "rabi", label: "Rabi" }, { value: "summer", label: "Summer" },
+      { value: "all-seasons", label: "All seasons" }, { value: "other", label: "Other" },
+    ]},
+    { key: "waterNeed", label: "Water need", type: "radio", options: [
+      { value: "low-medium", label: "Low–medium" }, { value: "medium", label: "Medium" }, { value: "medium-high", label: "Medium–high" },
+      { value: "high", label: "High" }, { value: "other", label: "Other" },
+    ]},
+    { key: "purity", label: "Purity", type: "radio", options: [
+      { value: "99", label: "99 %" }, { value: "98", label: "98 %" }, { value: "97", label: "97 %" }, { value: "other", label: "Other" },
+    ]},
+    { key: "packagingType", label: "Packaging Type", type: "radio", options: [
+      { value: "jute-bag", label: "Jute Bag" }, { value: "pp-bag", label: "PP Bag" }, { value: "hdpe-bag", label: "HDPE Bag" },
+      { value: "bulk", label: "Bulk" }, { value: "retail-pack", label: "Retail Pack" },
+    ]},
+  ],
   // Other cereals (Maize, etc.): generic specs
   cereals: [
     { key: "grade", label: "Grade", important: true, type: "radio", options: [
@@ -212,6 +253,29 @@ const SPECS_BY_CATEGORY: Record<string, SpecGroup[]> = {
     ]},
   ],
 };
+
+function getRiceSpecsList(mappedRiceCategories: string[]): SpecGroup[] {
+  if (mappedRiceCategories.includes("Polished Rice")) return SPECS_BY_CATEGORY.polishedRice || [];
+  if (mappedRiceCategories.includes("Brown Basmati Rice")) return SPECS_BY_CATEGORY.brownBasmatiRice || [];
+  if (mappedRiceCategories.includes("Swarna Rice")) return SPECS_BY_CATEGORY.swarnaRice || [];
+  return SPECS_BY_CATEGORY.rice || [];
+}
+
+/** Only include spec keys that belong to the current cereal/product type (avoids stale maize/wheat keys in features). */
+function getAllowedProductSpecKeys(category: string, productType: string, mappedRiceCategories: string[]): Set<string> {
+  if (category === "cereals" && productType === "rice") {
+    return new Set(getRiceSpecsList(mappedRiceCategories).map((g) => g.key));
+  }
+  const specsKey =
+    category === "cereals" && productType === "wheat"
+      ? "wheat"
+      : category === "cereals" && productType === "maize"
+        ? "maize"
+        : category;
+  const groups = SPECS_BY_CATEGORY[specsKey] || [];
+  return new Set(groups.map((g) => g.key));
+}
+
 const PACKAGING_SIZES = ["10 kg", "25 kg", "30 kg", "40 kg", "50 kg"];
 const CATEGORY_LABELS: Record<string, string> = { cereals: "Cereals" };
 // When category is Cereals, product type determines specs: Wheat gets wheat-specific specs; others get generic cereal specs.
@@ -238,6 +302,126 @@ interface BusinessDetailsFromSell {
   state: string;
   email: string;
   phone: string;
+}
+
+/** Keeps JWT user_metadata aligned with farmers.full_name (dashboard reads farmers table; some UI reads auth). */
+async function syncAuthFarmerDisplayName(fullName: string) {
+  const n = fullName.trim();
+  if (!n) return;
+  const { error } = await supabase.auth.updateUser({ data: { full_name: n } });
+  if (error && import.meta.env.DEV) console.warn("syncAuthFarmerDisplayName:", error);
+}
+
+type FarmerSaveCore = {
+  full_name: string;
+  address: string;
+  aadhar_number: string;
+  contact_number: string;
+  state: string | null;
+};
+
+function isOnConflictUnsupported(err: { message?: string } | null | undefined): boolean {
+  const m = (err?.message || "").toLowerCase();
+  return m.includes("on conflict") || m.includes("unique or exclusion constraint");
+}
+
+/** Insert/update farmers row. Uses upsert when UNIQUE(user_id) exists; otherwise update-or-insert (no ON CONFLICT). */
+async function saveFarmerRowForUser(
+  uid: string,
+  core: FarmerSaveCore,
+  profileEmail: string | null
+): Promise<{
+  data: { id: string; full_name: string; farmer_display_id: string } | null;
+  error: { message: string } | null;
+}> {
+  const patch: Record<string, unknown> = { ...core };
+  if (profileEmail) patch.email = profileEmail;
+
+  const rowForUpsert: Record<string, unknown> = { user_id: uid, ...patch };
+
+  const tryUpsert = (row: Record<string, unknown>) =>
+    supabase
+      .from("farmers")
+      .upsert(row as never, { onConflict: "user_id" })
+      .select("id, full_name, farmer_display_id")
+      .maybeSingle();
+
+  let { data, error } = await tryUpsert(rowForUpsert);
+
+  if (error && profileEmail) {
+    const em = error.message.toLowerCase();
+    if (em.includes("email") || em.includes("column") || em.includes("schema")) {
+      const { email: _, ...noEmail } = rowForUpsert;
+      const r2 = await tryUpsert(noEmail);
+      data = r2.data;
+      error = r2.error;
+    }
+  }
+
+  if (error && isOnConflictUnsupported(error)) {
+    return saveFarmerRowUpdateOrInsert(uid, patch);
+  }
+
+  return { data, error };
+}
+
+async function saveFarmerRowUpdateOrInsert(
+  uid: string,
+  patch: Record<string, unknown>
+): Promise<{
+  data: { id: string; full_name: string; farmer_display_id: string } | null;
+  error: { message: string } | null;
+}> {
+  const tryUpdate = (p: Record<string, unknown>) =>
+    supabase
+      .from("farmers")
+      .update(p)
+      .eq("user_id", uid)
+      .select("id, full_name, farmer_display_id")
+      .maybeSingle();
+
+  const { data: existing } = await supabase.from("farmers").select("id").eq("user_id", uid).maybeSingle();
+
+  if (existing?.id) {
+    let { data, error } = await tryUpdate(patch);
+    if (error && patch.email !== undefined) {
+      const em = (error.message || "").toLowerCase();
+      if (em.includes("email") || em.includes("column")) {
+        const { email: _, ...rest } = patch;
+        const r = await tryUpdate(rest);
+        data = r.data;
+        error = r.error;
+      }
+    }
+    return { data, error };
+  }
+
+  const insertPayload: Record<string, unknown> = { user_id: uid, ...patch };
+  let { data, error } = await supabase
+    .from("farmers")
+    .insert(insertPayload as never)
+    .select("id, full_name, farmer_display_id")
+    .maybeSingle();
+
+  if (error && patch.email !== undefined) {
+    const em = (error.message || "").toLowerCase();
+    if (em.includes("email") || em.includes("column")) {
+      const { email: _, ...rest } = insertPayload;
+      const r = await supabase.from("farmers").insert(rest as never).select("id, full_name, farmer_display_id").maybeSingle();
+      data = r.data;
+      error = r.error;
+    }
+  }
+
+  if (error) {
+    const em = (error.message || "").toLowerCase();
+    if (em.includes("duplicate") || em.includes("unique")) {
+      const { data: updated } = await tryUpdate(patch);
+      return { data: updated, error: null };
+    }
+  }
+
+  return { data, error };
 }
 
 const FarmerRegister = () => {
@@ -294,7 +478,7 @@ const FarmerRegister = () => {
 
       const b = businessDetailsFromSell.current;
       const fullAddress = [b.companyName, b.city, b.state, b.pincode].filter(Boolean).join(", ") || "Address not provided";
-      const insertData: Record<string, unknown> = {
+      const insertData: FarmersInsert = {
         user_id: user.id,
         full_name: (b.yourName || "").trim() || "Seller",
         address: fullAddress,
@@ -358,12 +542,138 @@ const FarmerRegister = () => {
     packagingDetails: "",
     productType: "", // For cereals only: wheat | rice | maize | other — wheat shows wheat-specific specs
   });
+  /** 0–4 = small slots, 5 = large “main” photo (see uploadProductMediaFiles). */
+  const emptyPhotoSlots = () => Array.from({ length: 6 }, () => null as File | null);
+  const [productPhotoFiles, setProductPhotoFiles] = useState<(File | null)[]>(emptyPhotoSlots);
+  const [productPhotoPreviews, setProductPhotoPreviews] = useState<(string | null)[]>(() =>
+    Array.from({ length: 6 }, () => null)
+  );
+  const [productVideoFile, setProductVideoFile] = useState<File | null>(null);
+  const [productPdfFile, setProductPdfFile] = useState<File | null>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const photoPreviewsRef = useRef<(string | null)[]>(productPhotoPreviews);
+
+  useEffect(() => {
+    photoPreviewsRef.current = productPhotoPreviews;
+  }, [productPhotoPreviews]);
+
+  useEffect(() => {
+    return () => {
+      photoPreviewsRef.current.forEach((u) => {
+        if (u) URL.revokeObjectURL(u);
+      });
+    };
+  }, []);
+
+  const clearProductMedia = () => {
+    productPhotoPreviews.forEach((u) => {
+      if (u) URL.revokeObjectURL(u);
+    });
+    setProductPhotoFiles(emptyPhotoSlots());
+    setProductPhotoPreviews(Array.from({ length: 6 }, () => null));
+    setProductVideoFile(null);
+    setProductPdfFile(null);
+  };
+
+  const onPickProductPhoto = (slot: number, file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please choose an image file.");
+      return;
+    }
+    setProductPhotoFiles((prev) => {
+      const next = [...prev];
+      next[slot] = file;
+      return next;
+    });
+    setProductPhotoPreviews((prev) => {
+      if (prev[slot]) URL.revokeObjectURL(prev[slot]!);
+      const next = [...prev];
+      next[slot] = URL.createObjectURL(file);
+      return next;
+    });
+  };
+
+  const clearPhotoSlot = (slot: number, e?: React.MouseEvent) => {
+    e?.preventDefault();
+    e?.stopPropagation();
+    setProductPhotoFiles((prev) => {
+      const next = [...prev];
+      next[slot] = null;
+      return next;
+    });
+    setProductPhotoPreviews((prev) => {
+      if (prev[slot]) URL.revokeObjectURL(prev[slot]!);
+      const next = [...prev];
+      next[slot] = null;
+      return next;
+    });
+  };
+
   const [productSpecs, setProductSpecs] = useState<Record<string, string | string[]>>({});
   const [specSearch, setSpecSearch] = useState("");
   const [customPackagingSizes, setCustomPackagingSizes] = useState<string[]>([]);
   const [mappedRiceCategories, setMappedRiceCategories] = useState<string[]>([]);
   const [riceCategoryPopoverOpen, setRiceCategoryPopoverOpen] = useState(false);
   const [riceAddCategoryPopoverOpen, setRiceAddCategoryPopoverOpen] = useState(false);
+
+  useEffect(() => {
+    setFarmerId("");
+  }, [user?.id]);
+
+  // Exit from dashboard → full registration screens; load saved farmer row into step 1 fields.
+  useEffect(() => {
+    const state = location.state as { fromFarmerDashboardExit?: boolean } | null;
+    if (!state?.fromFarmerDashboardExit || !user || authLoading) return;
+
+    const loadFarmerIntoForm = async () => {
+      const { data: farmer } = await supabase
+        .from("farmers")
+        .select("full_name, aadhar_number, contact_number, address, farmer_display_id, state, email")
+        .eq("user_id", user.id)
+        .maybeSingle();
+      setFormData((prev) => ({
+        ...prev,
+        email: farmer?.email ?? user.email ?? prev.email,
+        fullName: farmer?.full_name ?? prev.fullName,
+        aadharNumber: farmer?.aadhar_number ?? prev.aadharNumber,
+        phone: farmer?.contact_number ?? prev.phone,
+        address: farmer?.address ?? prev.address,
+        state: farmer?.state ?? prev.state,
+      }));
+      if (farmer?.farmer_display_id) setFarmerId(farmer.farmer_display_id);
+    };
+    void loadFarmerIntoForm();
+  }, [location.state, user, authLoading]);
+
+  // "Add product only" skips step 1 but we still sync form + farmer id from DB (dashboard may have auto-created a stub row).
+  useEffect(() => {
+    const state = location.state as { addProductOnly?: boolean } | null;
+    if (!state?.addProductOnly || !user || authLoading) return;
+
+    const load = async () => {
+      const { data: authData } = await supabase.auth.getUser();
+      const uid = authData.user?.id ?? user.id;
+      const { data: farmer } = await supabase
+        .from("farmers")
+        .select("full_name, aadhar_number, contact_number, address, farmer_display_id, state, email")
+        .eq("user_id", uid)
+        .maybeSingle();
+      if (!farmer) return;
+      setFormData((prev) => ({
+        ...prev,
+        email: farmer.email ?? user.email ?? prev.email,
+        fullName: farmer.full_name ?? prev.fullName,
+        aadharNumber: farmer.aadhar_number ?? prev.aadharNumber,
+        phone: farmer.contact_number ?? prev.phone,
+        address: farmer.address ?? prev.address,
+        state: farmer.state ?? prev.state,
+      }));
+      if (farmer.farmer_display_id) setFarmerId(farmer.farmer_display_id);
+    };
+    void load();
+  }, [location.state, user, authLoading]);
 
   const handleInputChange = (field: string, value: string | boolean) => {
     setFormData(prev => {
@@ -386,23 +696,17 @@ const FarmerRegister = () => {
     });
   };
 
-  // Wheat specs only when category is Cereals AND product type is Wheat; otherwise use category's specs.
+  // Wheat / maize / generic cereal specs when category is Cereals; rice uses mapped rice lists below.
   const specsKey =
     formData.category === "cereals" && formData.productType === "wheat" ? "wheat"
     : formData.category === "cereals" && formData.productType === "rice" ? "rice"
+    : formData.category === "cereals" && formData.productType === "maize" ? "maize"
     : formData.category;
   const categorySpecs = formData.category ? (SPECS_BY_CATEGORY[specsKey] || []) : [];
   const filteredCategorySpecs = specSearch.trim()
     ? categorySpecs.filter(g => g.label.toLowerCase().includes(specSearch.toLowerCase()))
     : categorySpecs;
-  // Rice: which spec set to show based on mapped category (priority: Polished > Brown Basmati > Swarna > generic rice)
-  const riceSpecsList = mappedRiceCategories.includes("Polished Rice")
-    ? (SPECS_BY_CATEGORY.polishedRice || [])
-    : mappedRiceCategories.includes("Brown Basmati Rice")
-    ? (SPECS_BY_CATEGORY.brownBasmatiRice || [])
-    : mappedRiceCategories.includes("Swarna Rice")
-    ? (SPECS_BY_CATEGORY.swarnaRice || [])
-    : (SPECS_BY_CATEGORY.rice || []);
+  const riceSpecsList = getRiceSpecsList(mappedRiceCategories);
   const filteredRiceSpecs = specSearch.trim()
     ? riceSpecsList.filter(g => g.label.toLowerCase().includes(specSearch.toLowerCase()))
     : riceSpecsList;
@@ -414,7 +718,7 @@ const FarmerRegister = () => {
 
   const handleSubmitStep1 = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+    try {
     // Validate based on whether user is logged in or not
     if (!user) {
       // If not logged in, check email and password fields individually
@@ -508,9 +812,9 @@ const FarmerRegister = () => {
       
       // Wait for session to be established after signup
       let attempts = 0;
-      const maxAttempts = 20;
+      const maxAttempts = 6;
       let newSession = null;
-      
+
       while (attempts < maxAttempts) {
         const { data: { session: checkSession } } = await supabase.auth.getSession();
         if (checkSession?.user) {
@@ -519,7 +823,7 @@ const FarmerRegister = () => {
           authenticatedUserId = checkSession.user.id;
           break;
         }
-        await new Promise(resolve => setTimeout(resolve, 300));
+        await new Promise(resolve => setTimeout(resolve, 200));
         attempts++;
       }
       
@@ -560,6 +864,16 @@ const FarmerRegister = () => {
       authenticatedUserId = currentUser.id;
     }
 
+    // JWT-verified uid (fixes stale session / OTP vs email so farmers row matches the logged-in account)
+    const { data: jwtPayload, error: jwtErr } = await supabase.auth.getUser();
+    if (jwtErr && import.meta.env.DEV) console.warn("getUser before farmer save:", jwtErr);
+    const uid = jwtPayload.user?.id ?? authenticatedUserId;
+    if (!uid) {
+      setIsLoading(false);
+      toast.error("Session expired. Please log in again, then save your details.");
+      return;
+    }
+
     // Prepare insert data - ensure all values are trimmed and valid
     const trimmedFullName = formData.fullName.trim();
     const trimmedAadhar = formData.aadharNumber.trim();
@@ -584,111 +898,130 @@ const FarmerRegister = () => {
     if (formData.pincode && formData.pincode.trim()) {
       fullAddress += ` - ${formData.pincode.trim()}`;
     }
-    
-    const insertData: Record<string, unknown> = {
-      user_id: authenticatedUserId,
+
+    const trimmedState = formData.state?.trim() || "";
+    const profileEmail =
+      (typeof currentUser.email === "string" && currentUser.email.trim()) ||
+      (formData.email && formData.email.trim()) ||
+      null;
+
+    const farmerPersonalRowCore: FarmerSaveCore = {
       full_name: trimmedFullName,
       address: fullAddress,
       aadhar_number: trimmedAadhar,
       contact_number: trimmedPhone,
+      state: trimmedState || null,
     };
-    // Do not include pan_number — column was removed in migration 20260126000000_remove_pan_number.sql
 
-    // Create farmer profile with automatic retry on RLS/auth errors (silent retry)
-    let farmerData = null;
-    let farmerError = null;
-    let retryCount = 0;
-    const maxRetries = 2;
-    
-    while (retryCount <= maxRetries) {
-      const { data, error } = await supabase
-        .from('farmers')
-        .insert(insertData)
-        .select()
-        .single();
-      
-      if (error) {
-        const errorMessage = error.message.toLowerCase();
-        
-        // If it's an RLS/auth error and we haven't retried yet, refresh session and retry silently
-        if ((errorMessage.includes("row-level security") || 
-             errorMessage.includes("violates") || 
-             errorMessage.includes("policy") ||
-             errorMessage.includes("permission denied") ||
-             errorMessage.includes("jwt") ||
-             errorMessage.includes("expired") ||
-             errorMessage.includes("token")) && retryCount < maxRetries) {
-          // Refresh session and retry silently (no error shown to user)
-          await supabase.auth.refreshSession();
-          retryCount++;
-          await new Promise(resolve => setTimeout(resolve, 500));
-          continue;
-        }
-        
-        farmerError = error;
-        break;
-      } else {
-        farmerData = data;
-        break;
+    let { data: savedFarmer, error: upErr } = await saveFarmerRowForUser(uid, farmerPersonalRowCore, profileEmail);
+
+    if (upErr) {
+      const em = (upErr.message || "").toLowerCase();
+      if (
+        em.includes("jwt") ||
+        em.includes("expired") ||
+        em.includes("row-level security") ||
+        em.includes("policy") ||
+        em.includes("permission") ||
+        em.includes("violates")
+      ) {
+        await supabase.auth.refreshSession();
+        await new Promise((r) => setTimeout(r, 300));
+        const r3 = await saveFarmerRowForUser(uid, farmerPersonalRowCore, profileEmail);
+        savedFarmer = r3.data;
+        upErr = r3.error;
       }
     }
 
-    if (farmerError) {
+    if (upErr) {
       setIsLoading(false);
-      // Log the actual error for debugging (in development)
-      if (import.meta.env.DEV) {
-        console.error("Farmer profile creation error:", farmerError);
-      }
-      
-      // Handle errors with user-friendly messages (no "Authentication issue" shown)
-      const errorMessage = farmerError.message.toLowerCase();
-      if (errorMessage.includes("duplicate") || errorMessage.includes("already exists") || errorMessage.includes("unique")) {
-        toast.error("You already have a farmer profile. Please login to access it.");
-      } else if (errorMessage.includes("not null") || errorMessage.includes("null value")) {
-        // Check which specific field is missing
-        if (errorMessage.includes("full_name") || errorMessage.includes("full name")) {
-          toast.error("Full Name is required");
-        } else if (errorMessage.includes("aadhar") || errorMessage.includes("aadhar_number")) {
-          toast.error("Aadhar Number is required");
-        } else if (errorMessage.includes("phone") || errorMessage.includes("contact_number")) {
-          toast.error("Phone Number is required");
-        } else if (errorMessage.includes("address")) {
-          toast.error("Full Address is required");
-        } else {
-          toast.error("Please fill all required fields");
-        }
-      } else if (errorMessage.includes("pan_number")) {
-        toast.error("Database configuration issue. Please contact support.");
-      } else {
-        // Generic error - don't show technical details or authentication errors
-        toast.error("Unable to create profile. Please check all fields and try again.");
-      }
+      toast.error(
+        upErr.message ||
+          "Could not save your seller profile. Log out and log in again, or check Supabase farmers policies."
+      );
+      if (import.meta.env.DEV) console.error("Farmer save:", upErr);
       return;
     }
 
-    // Update user role to farmer
-    const { error: roleError } = await supabase
-      .from('user_roles')
-      .upsert({
-        user_id: authenticatedUserId,
-        role: 'farmer'
-      });
-
-    if (roleError) {
-      console.error("Failed to update role:", roleError);
-      // Don't fail the registration for this
+    const savedName = (savedFarmer?.full_name ?? "").trim();
+    if (!savedFarmer || savedName !== trimmedFullName) {
+      setIsLoading(false);
+      toast.error(
+        "Your name did not save. Check the farmers table in Supabase or RLS policies for UPDATE/INSERT."
+      );
+      if (import.meta.env.DEV) console.error("Farmer save verify:", savedFarmer, trimmedFullName);
+      return;
     }
 
-    setFarmerId(farmerData.farmer_display_id);
-    setIsLoading(false);
-    toast.success("Profile created successfully! Now add your product details.");
-    // Move to step 2 (product creation page)
+    // Update user role to farmer with retries
+    let roleError = null;
+    let roleRetries = 0;
+    const maxRoleRetries = 1;
+
+    while (roleRetries <= maxRoleRetries) {
+      const { error } = await supabase
+        .from('user_roles')
+        .upsert({
+          user_id: uid,
+          role: 'farmer'
+        });
+
+      if (!error) {
+        roleError = null;
+        break;
+      }
+
+      roleError = error;
+      const roleMsg = (error.message || "").toLowerCase();
+      const isRoleForbidden = error.status === 403 || roleMsg.includes("forbidden") || roleMsg.includes("permission denied");
+      if (isRoleForbidden) {
+        if (import.meta.env.DEV) console.error("Role upsert permission denied:", error);
+        toast.error("Permission denied when updating user role. Check Supabase table policies.");
+        break;
+      }
+      if (roleRetries < maxRoleRetries) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        roleRetries++;
+      } else {
+        break;
+      }
+    }
+
+      if (roleError) {
+      console.error("Failed to update role after retries:", roleError);
+      // Don't fail the registration for this, but log it
+    }
+
+    await syncAuthFarmerDisplayName(trimmedFullName);
+    notifyFarmerProfileSaved();
+    setFarmerId(savedFarmer.farmer_display_id);
+    toast.success("Seller profile saved. You can add your products next.");
     setStep(2);
+    } catch (err) {
+      if (import.meta.env.DEV) console.error("Error in handleSubmitStep1:", err);
+      toast.error("Network or server error. Please try again.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Helper to add a client-side timeout to async operations (fast-fail)
+  const withTimeout = async <T,>(promise: Promise<T>, ms = 5000): Promise<T> => {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Request timed out')), ms);
+      promise.then((res) => {
+        clearTimeout(timer);
+        resolve(res as T);
+      }).catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
   };
 
   const handleSubmitStep2 = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+    try {
     // Check each required field individually and show specific error
     // Trim values to handle whitespace-only inputs
     if (!formData.productName || !formData.productName.trim()) {
@@ -734,18 +1067,75 @@ const FarmerRegister = () => {
       }
     }
 
-    let farmerProfileData = await supabase
-      .from('farmers')
-      .select('id, full_name, farmer_display_id, is_verified, address, contact_number, gst_number')
-      .eq('user_id', currentUser.id)
-      .maybeSingle();
+    // Server-verified user id (avoids stale React context after long sessions / tab sleep)
+    const { data: authUserData } = await supabase.auth.getUser();
+    const uid = authUserData.user?.id ?? currentUser.id;
+    if (!uid) {
+      setIsLoading(false);
+      toast.error("Please log in to add a product. You need an account to list products.");
+      return;
+    }
+
+    // If personal fields are filled with a real name (not dashboard stub), save like step 1 — helps “add product only” flows.
+    const step2Name = (formData.fullName || "").trim();
+    const step2Addr = (formData.address || "").trim();
+    if (
+      step2Name &&
+      step2Addr &&
+      formData.aadharNumber?.trim() &&
+      formData.phone?.trim() &&
+      step2Name.toLowerCase() !== "seller"
+    ) {
+      let combinedAddr = step2Addr;
+      if (formData.state?.trim()) combinedAddr += `, ${formData.state.trim()}`;
+      if (formData.pincode?.trim()) combinedAddr += ` - ${formData.pincode.trim()}`;
+      const core2: FarmerSaveCore = {
+        full_name: step2Name,
+        address: combinedAddr,
+        aadhar_number: formData.aadharNumber.trim(),
+        contact_number: formData.phone.trim(),
+        state: formData.state?.trim() || null,
+      };
+      const { error: pErr } = await saveFarmerRowForUser(uid, core2, null);
+      if (!pErr) {
+        notifyFarmerProfileSaved();
+        await syncAuthFarmerDisplayName(step2Name);
+      }
+    }
+
+    const farmerLookup = await withTimeout(
+      supabase.from("farmers").select("id").eq("user_id", uid).maybeSingle(),
+      8000
+    );
+    if (import.meta.env.DEV && farmerLookup.error) console.warn("farmers lookup:", farmerLookup.error);
+
+    let farmerProfileData: { data: { id: string } | null } = { data: farmerLookup.data ?? null };
+
+    // Fallback: display id in state (e.g. after Exit → registration prefill) if user_id query missed
+    if (!farmerProfileData.data && farmerId) {
+      const { data: byDisplay } = await supabase
+        .from("farmers")
+        .select("id")
+        .eq("farmer_display_id", farmerId)
+        .eq("user_id", uid)
+        .maybeSingle();
+      if (byDisplay?.id) farmerProfileData = { data: byDisplay };
+    }
+
+    const regState = location.state as { addProductOnly?: boolean; fromFarmerDashboardExit?: boolean } | null;
+    if (!farmerProfileData.data && (regState?.addProductOnly || regState?.fromFarmerDashboardExit)) {
+      await new Promise((r) => setTimeout(r, 400));
+      await supabase.auth.refreshSession();
+      const retry = await supabase.from("farmers").select("id").eq("user_id", uid).maybeSingle();
+      if (retry.data?.id) farmerProfileData = { data: retry.data };
+    }
 
     // When coming from Sell (Business Details), create farmer profile first if not found
     if (!farmerProfileData.data && businessDetailsFromSell.current) {
       const b = businessDetailsFromSell.current;
       const fullAddress = [b.companyName, b.city, b.state, b.pincode].filter(Boolean).join(", ") || "Address not provided";
-      const insertData: Record<string, unknown> = {
-        user_id: currentUser.id,
+      const insertData: FarmersInsert = {
+        user_id: uid,
         full_name: (b.yourName || "").trim() || "Seller",
         address: fullAddress,
         contact_number: (b.phone || "").trim() || "Not provided",
@@ -753,22 +1143,47 @@ const FarmerRegister = () => {
       };
 
       let retryCount = 0;
-      const maxRetries = 2;
+      const maxRetries = 1;
       let createError: { message?: string } | null = null;
-      let payloadToUse: Record<string, unknown> = insertData;
+      let payloadToUse: FarmersInsert | (FarmersInsert & { pan_number: string }) = insertData;
 
       while (retryCount <= maxRetries) {
-        const { data: created, error } = await supabase
-          .from('farmers')
-          .insert(payloadToUse)
-          .select()
-          .single();
+        const { data: created, error } = await withTimeout(
+          supabase
+            .from('farmers')
+            .insert(payloadToUse as FarmersInsert)
+            .select()
+            .single(),
+          5000
+        );
         if (error) {
-          const msg = error.message.toLowerCase();
-          if ((msg.includes("row-level security") || msg.includes("policy") || msg.includes("jwt") || msg.includes("expired")) && retryCount < maxRetries) {
+          const msg = (error.message || "").toLowerCase();
+          const isDuplicate =
+            msg.includes("duplicate") || msg.includes("unique") || msg.includes("already exists");
+          if (isDuplicate) {
+            const { data: existing } = await supabase
+              .from("farmers")
+              .select("id, farmer_display_id")
+              .eq("user_id", uid)
+              .maybeSingle();
+            if (existing?.id) {
+              farmerProfileData = { data: { id: existing.id } };
+              if (existing.farmer_display_id) setFarmerId(existing.farmer_display_id);
+              createError = null;
+              break;
+            }
+          }
+          const isForbidden = error.status === 403 || msg.includes("forbidden") || msg.includes("permission denied");
+          const isAuthRlsError = msg.includes("row-level security") || msg.includes("policy") || msg.includes("jwt") || msg.includes("expired");
+          if (isForbidden) {
+            if (import.meta.env.DEV) console.error("Farmer profile creation (Sell flow) permission denied:", error);
+            createError = error;
+            break;
+          }
+          if (isAuthRlsError && retryCount < maxRetries) {
             await supabase.auth.refreshSession();
             retryCount++;
-            await new Promise((r) => setTimeout(r, 500));
+            await new Promise((r) => setTimeout(r, 200));
             continue;
           }
           // If DB still has pan_number NOT NULL and we didn't send it, retry once with pan_number
@@ -781,9 +1196,20 @@ const FarmerRegister = () => {
           createError = error;
           break;
         }
-        farmerProfileData = { data: created as typeof farmerProfileData.data } as typeof farmerProfileData;
+        farmerProfileData = { data: created ? { id: created.id } : null };
         if (created?.farmer_display_id) setFarmerId(created.farmer_display_id);
-        await supabase.from('user_roles').upsert({ user_id: currentUser.id, role: 'farmer' });
+        
+        // Update user role with retries
+        let roleRetries = 0;
+        const maxRoleRetries = 1;
+        while (roleRetries <= maxRoleRetries) {
+          const { error: roleErr } = await supabase.from('user_roles').upsert({ user_id: uid, role: 'farmer' });
+          if (!roleErr) break;
+          if (roleRetries < maxRoleRetries) {
+            await new Promise((r) => setTimeout(r, 200));
+            roleRetries++;
+          }
+        }
         break;
       }
       if (createError) {
@@ -792,8 +1218,9 @@ const FarmerRegister = () => {
         if (errMsg.includes("pan_number") || (errMsg.includes("null value") && errMsg.includes("pan"))) {
           toast.error("Database needs update: run in Supabase SQL Editor: ALTER TABLE public.farmers DROP COLUMN IF EXISTS pan_number;");
         } else if (errMsg.includes("duplicate") || errMsg.includes("unique") || errMsg.includes("already exists")) {
-          toast.error("You already have a farmer profile. Refreshing…");
-          window.location.reload();
+          toast.error("You already have a farmer profile. Go back to step 1 and tap Continue, or refresh the page.");
+        } else if (errMsg.includes("forbidden") || errMsg.includes("permission denied")) {
+          toast.error("Permission denied. Check Supabase table policies or use a trusted server to create profiles.");
         } else if (errMsg.includes("row-level security") || errMsg.includes("policy") || errMsg.includes("jwt")) {
           toast.error("Session expired. Please log in again and try again.");
         } else {
@@ -806,7 +1233,19 @@ const FarmerRegister = () => {
     const farmerProfile = farmerProfileData.data;
     if (!farmerProfile) {
       setIsLoading(false);
-      toast.error("Farmer profile not found. Please complete Business Details first.");
+      toast.error(
+        "We could not load your farmer profile. Go back to Personal Details and tap Continue, or open Farmer Dashboard and use Add Product."
+      );
+      return;
+    }
+
+    if (
+      formData.category === "cereals" &&
+      formData.productType === "maize" &&
+      !(productSpecs.maizeType as string | undefined)?.trim()
+    ) {
+      setIsLoading(false);
+      toast.error("Select your maize type under Specifications — which Karnataka maize are you listing?");
       return;
     }
 
@@ -819,7 +1258,9 @@ const FarmerRegister = () => {
 
     // Build features array: existing features + dynamic specs + additional details
     const featureList: string[] = formData.features ? formData.features.split(',').map(f => f.trim()).filter(Boolean) : [];
+    const allowedSpecKeys = getAllowedProductSpecKeys(formData.category, formData.productType, mappedRiceCategories);
     Object.entries(productSpecs).forEach(([key, val]) => {
+      if (!allowedSpecKeys.has(key)) return;
       if (Array.isArray(val)) featureList.push(`spec:${key}=${val.join(",")}`);
       else if (val) featureList.push(`spec:${key}=${val}`);
     });
@@ -839,9 +1280,10 @@ const FarmerRegister = () => {
     const purityNum = purityVal ? parseFloat(purityVal) : null;
 
     // Direct insert into Supabase database — product details are saved to DB when user clicks Finish
-    const { error: productError } = await supabase
-      .from('products')
-      .insert({
+    const { data: newProduct, error: productError } = await withTimeout(
+      supabase
+        .from('products')
+        .insert({
         farmer_id: farmerProfile.id,
         name: formData.productName,
         category: formData.category,
@@ -858,9 +1300,11 @@ const FarmerRegister = () => {
         purity: purityNum,
         origin: formData.origin || null,
         harvest_date: formData.harvestDate || null,
-      });
-
-    setIsLoading(false);
+        })
+        .select("id")
+        .single(),
+      5000
+    );
 
     if (productError) {
       // Handle errors with user-friendly messages
@@ -877,16 +1321,54 @@ const FarmerRegister = () => {
       return;
     }
 
-    // Success - pass farmer data so dashboard shows it immediately (avoids DB timing delay)
-    const farmerForDashboard = farmerProfileData.data as { id: string; full_name: string; farmer_display_id: string; is_verified?: boolean; address?: string | null; contact_number?: string | null; gst_number?: string | null } | undefined;
+    const hasListingMedia =
+      productPhotoFiles.some(Boolean) || !!productVideoFile || !!productPdfFile;
+    if (newProduct?.id && uid && hasListingMedia) {
+      const up = await uploadProductMediaFiles({
+        userId: uid,
+        productId: newProduct.id,
+        photos: productPhotoFiles,
+        video: productVideoFile,
+        pdf: productPdfFile,
+      });
+      if (up.error) {
+        toast.error(up.error);
+      } else {
+        const mergedFeatures = [...featureList, ...up.extraFeatureEntries];
+        const { error: rpcErr } = await supabase.rpc("set_product_listing_media", {
+          p_product_id: newProduct.id,
+          p_image_url: up.primaryImageUrl ?? "",
+          p_features: mergedFeatures,
+        });
+        if (rpcErr) {
+          if (import.meta.env.DEV) console.error("set_product_listing_media:", rpcErr);
+          toast.error(rpcErr.message || "Photos uploaded but could not link them to the listing.");
+        }
+      }
+    }
+
+    clearProductMedia();
+
+    // Success - if came from dashboard "Add Product", go back to dashboard; else take them directly to seller dashboard
     const addProductOnly = (location.state as { addProductOnly?: boolean } | null)?.addProductOnly;
     if (addProductOnly) {
       toast.success("Product added successfully.");
-      navigate("/farmer-dashboard", { state: { fromRegistration: true, farmerData: farmerForDashboard } });
+      navigateToFarmerDashboard(navigate, location.state as Record<string, unknown> | undefined);
       return;
     }
     toast.success("Registration complete! Taking you to your seller dashboard…");
-    navigate("/farmer-dashboard", { state: { fromRegistration: true, farmerData: farmerForDashboard } });
+    navigateToFarmerDashboard(navigate, location.state as Record<string, unknown> | undefined);
+    } catch (err: unknown) {
+      if (import.meta.env.DEV) console.error("Error in handleSubmitStep2:", err);
+      const msg = err && typeof err === "object" && "message" in err ? String((err as { message?: unknown }).message ?? "") : "";
+      if (msg.toLowerCase().includes("timed out")) {
+        toast.error("Request timed out. Please try again.");
+      } else {
+        toast.error("Network or server error. Please try again.");
+      }
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleAddAnotherProduct = () => {
@@ -921,6 +1403,7 @@ const FarmerRegister = () => {
     setMappedRiceCategories([]);
     setRiceCategoryPopoverOpen(false);
     setRiceAddCategoryPopoverOpen(false);
+    clearProductMedia();
     setStep(2);
   };
 
@@ -1116,7 +1599,7 @@ const FarmerRegister = () => {
                       You must be logged in to add a product. Your product will be saved to your account.
                     </p>
                     <Link
-                      to="/login"
+                      to="/farmer-sign-in"
                       state={{ from: "/farmer-register", ...(location.state as object || {}) }}
                       className="text-sm font-medium text-amber-700 dark:text-amber-300 underline hover:no-underline"
                     >
@@ -1132,7 +1615,7 @@ const FarmerRegister = () => {
                       variant="ghost"
                       size="sm"
                       className="text-muted-foreground -ml-2"
-                      onClick={() => (productTab === "specification" ? setProductTab("basic") : (location.state as { addProductOnly?: boolean } | null)?.addProductOnly ? navigate("/farmer-dashboard") : businessDetailsFromSell.current ? navigate("/sell") : setStep(1))}
+                      onClick={() => (productTab === "specification" ? setProductTab("basic") : (location.state as { addProductOnly?: boolean } | null)?.addProductOnly ? navigateToFarmerDashboard(navigate, location.state as Record<string, unknown> | undefined) : businessDetailsFromSell.current ? navigate("/sell") : setStep(1))}
                     >
                       ← Back
                     </Button>
@@ -1162,28 +1645,164 @@ const FarmerRegister = () => {
                   <form onSubmit={handleSubmitStep2} id="product-details-form" className="block">
                     {productTab === "basic" && (
                       <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 p-6">
-                        {/* Left: Media upload */}
+                        {/* Left: Media upload → Supabase Storage (product-media); linked on Finish via set_product_listing_media */}
                         <div className="lg:col-span-2 space-y-4">
+                          <input
+                            ref={videoInputRef}
+                            type="file"
+                            className="hidden"
+                            accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!f) return;
+                              if (!f.type.startsWith("video/")) {
+                                toast.error("Please choose a video file (MP4, WebM, or MOV).");
+                                return;
+                              }
+                              setProductVideoFile(f);
+                            }}
+                          />
+                          <input
+                            ref={pdfInputRef}
+                            type="file"
+                            className="hidden"
+                            accept=".pdf,application/pdf"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!f) return;
+                              if (f.type !== "application/pdf" && !f.name.toLowerCase().endsWith(".pdf")) {
+                                toast.error("Please choose a PDF file.");
+                                return;
+                              }
+                              setProductPdfFile(f);
+                            }}
+                          />
                           <div className="flex gap-2 flex-wrap">
-                            {[1, 2, 3, 4, 5].map((i) => (
-                              <div key={i} className="w-14 h-14 rounded-lg border-2 border-dashed border-border flex items-center justify-center cursor-pointer hover:border-primary transition-colors shrink-0">
-                                <Camera className="w-5 h-5 text-muted-foreground" />
-                                <span className="sr-only">Add photo</span>
-                              </div>
+                            {[0, 1, 2, 3, 4].map((slot) => (
+                              <label
+                                key={slot}
+                                className="relative w-14 h-14 rounded-lg border-2 border-dashed border-border flex items-center justify-center cursor-pointer hover:border-primary transition-colors shrink-0 overflow-hidden"
+                              >
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="sr-only"
+                                  disabled={isLoading}
+                                  onChange={(e) => {
+                                    onPickProductPhoto(slot, e.target.files?.[0]);
+                                    e.target.value = "";
+                                  }}
+                                />
+                                {productPhotoPreviews[slot] ? (
+                                  <>
+                                    <img src={productPhotoPreviews[slot]!} alt="" className="w-full h-full object-cover" />
+                                    <button
+                                      type="button"
+                                      className="absolute top-0.5 right-0.5 rounded-full bg-background/90 p-0.5 shadow border border-border"
+                                      onClick={(ev) => clearPhotoSlot(slot, ev)}
+                                      aria-label="Remove photo"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <Camera className="w-5 h-5 text-muted-foreground pointer-events-none" />
+                                )}
+                              </label>
                             ))}
                           </div>
-                          <div className="rounded-xl border-2 border-dashed border-border flex flex-col items-center justify-center min-h-[180px] cursor-pointer hover:border-primary transition-colors p-4">
-                            <Camera className="w-10 h-10 text-muted-foreground mb-2" />
-                            <span className="text-sm font-medium text-muted-foreground">Add Photo</span>
-                          </div>
-                          <div className="flex gap-2">
-                            <Button type="button" variant="outline" size="sm" className="flex-1 gap-2">
+                          <label className="rounded-xl border-2 border-dashed border-border flex flex-col items-center justify-center min-h-[180px] cursor-pointer hover:border-primary transition-colors p-4 relative overflow-hidden">
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="sr-only"
+                              disabled={isLoading}
+                              onChange={(e) => {
+                                onPickProductPhoto(5, e.target.files?.[0]);
+                                e.target.value = "";
+                              }}
+                            />
+                            {productPhotoPreviews[5] ? (
+                              <>
+                                <img
+                                  src={productPhotoPreviews[5]!}
+                                  alt="Primary listing"
+                                  className="max-h-44 w-full object-contain rounded-md"
+                                />
+                                <button
+                                  type="button"
+                                  className="absolute top-2 right-2 rounded-full bg-background/90 p-1 shadow border border-border"
+                                  onClick={(ev) => clearPhotoSlot(5, ev)}
+                                  aria-label="Remove main photo"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                                <span className="text-xs text-muted-foreground mt-2">Main listing image</span>
+                              </>
+                            ) : (
+                              <>
+                                <Camera className="w-10 h-10 text-muted-foreground mb-2 pointer-events-none" />
+                                <span className="text-sm font-medium text-muted-foreground">Add Photo</span>
+                                <span className="text-xs text-muted-foreground mt-1 text-center">Larger preview for buyers</span>
+                              </>
+                            )}
+                          </label>
+                          <div className="flex gap-2 flex-wrap">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="flex-1 gap-2"
+                              disabled={isLoading}
+                              onClick={() => videoInputRef.current?.click()}
+                            >
                               <Video className="w-4 h-4" /> Add Video
                             </Button>
-                            <Button type="button" variant="outline" size="sm" className="flex-1 gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="flex-1 gap-2"
+                              disabled={isLoading}
+                              onClick={() => pdfInputRef.current?.click()}
+                            >
                               <FileText className="w-4 h-4" /> Add PDF
                             </Button>
                           </div>
+                          {(productVideoFile || productPdfFile) && (
+                            <div className="text-xs text-muted-foreground space-y-1">
+                              {productVideoFile && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate">Video: {productVideoFile.name}</span>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 shrink-0 px-2"
+                                    onClick={() => setProductVideoFile(null)}
+                                  >
+                                    Clear
+                                  </Button>
+                                </div>
+                              )}
+                              {productPdfFile && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate">PDF: {productPdfFile.name}</span>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 shrink-0 px-2"
+                                    onClick={() => setProductPdfFile(null)}
+                                  >
+                                    Clear
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
+                          )}
                           <div className="rounded-lg bg-muted/50 p-3 flex gap-2">
                             <Lightbulb className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                             <div className="text-xs text-muted-foreground">
@@ -1309,7 +1928,7 @@ const FarmerRegister = () => {
                                 ))}
                               </SelectContent>
                             </Select>
-                            <span className="text-xs text-muted-foreground">Select Wheat or Rice for type-specific specifications.</span>
+                            <span className="text-xs text-muted-foreground">Wheat, Rice, and Maize open type-specific specifications.</span>
                           </div>
                         )}
 
@@ -1392,46 +2011,77 @@ const FarmerRegister = () => {
 
                         {/* Specifications: for Rice show only after category mapped; else normal */}
                         {formData.category && (isCereals ? formData.productType : true) && formData.productType !== "rice" && (
-                          <>
-                            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                              <h3 className="font-semibold text-foreground">Specifications</h3>
-                              <div className="relative flex-1 max-w-sm">
-                                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                                <Input
-                                  placeholder="Search from available Specifications..."
-                                  value={specSearch}
-                                  onChange={(e) => setSpecSearch(e.target.value)}
-                                  className="pl-8"
-                                />
+                          <div
+                            className={
+                              formData.productType === "maize"
+                                ? "rounded-xl border border-emerald-800/20 bg-[#f7f6f2] dark:bg-emerald-950/30 dark:border-emerald-700/30 p-5 md:p-6 space-y-5"
+                                : "contents"
+                            }
+                          >
+                            {formData.productType === "maize" ? (
+                              <div className="space-y-1">
+                                <h3 className="text-lg font-bold text-emerald-900 dark:text-emerald-100">Maize listing details</h3>
+                                <p className="text-xs text-muted-foreground">Select one option in each row for your crop.</p>
                               </div>
-                            </div>
-                            <p className="text-sm text-teal-600">Highlighted Specifications are used by most customers!</p>
+                            ) : (
+                              <>
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                                  <h3 className="font-semibold text-foreground">Specifications</h3>
+                                  <div className="relative flex-1 max-w-sm">
+                                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                                    <Input
+                                      placeholder="Search from available Specifications..."
+                                      value={specSearch}
+                                      onChange={(e) => setSpecSearch(e.target.value)}
+                                      className="pl-8"
+                                    />
+                                  </div>
+                                </div>
+                                <p className="text-sm text-teal-600">Highlighted Specifications are used by most customers!</p>
+                              </>
+                            )}
 
                             {/* Dynamic spec groups (radio / checkbox) */}
                             <div className="space-y-6">
-                              {filteredCategorySpecs.map((group) => (
-                                <div key={group.key} className="space-y-2">
-                                  <Label className="text-sm font-medium flex items-center gap-1.5">
+                              {filteredCategorySpecs.map((group) => {
+                                const isMaize = formData.productType === "maize";
+                                return (
+                                <div key={group.key} className="space-y-3">
+                                  <Label
+                                    className={
+                                      isMaize
+                                        ? "text-base font-bold text-emerald-900 dark:text-emerald-100 flex flex-wrap items-center gap-1.5"
+                                        : "text-sm font-medium flex items-center gap-1.5"
+                                    }
+                                  >
                                     {group.label}
                                     {group.important && (
-                                      <span className="text-green-600 text-xs font-normal">(Important)</span>
+                                      <span
+                                        className={
+                                          isMaize
+                                            ? "text-emerald-600 dark:text-emerald-400 text-sm font-semibold"
+                                            : "text-green-600 text-xs font-normal"
+                                        }
+                                      >
+                                        (Important)
+                                      </span>
                                     )}
                                   </Label>
                                   {group.type === "radio" ? (
                                     <RadioGroup
                                       value={(productSpecs[group.key] as string) || ""}
                                       onValueChange={(v) => handleSpecChange(group.key, v, "radio")}
-                                      className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+                                      className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-2"
                                     >
                                       {group.options.map((opt) => (
                                         <div key={opt.value} className="flex items-center space-x-2">
-                                          <RadioGroupItem value={opt.value} id={`${group.key}-${opt.value}`} disabled={isLoading} />
-                                          <Label htmlFor={`${group.key}-${opt.value}`} className="text-sm font-normal cursor-pointer">{opt.label}</Label>
+                                          <RadioGroupItem value={opt.value} id={`${group.key}-${opt.value}`} disabled={isLoading} className={isMaize ? "border-emerald-700 text-emerald-700" : undefined} />
+                                          <Label htmlFor={`${group.key}-${opt.value}`} className="text-sm font-normal cursor-pointer leading-snug">{opt.label}</Label>
                                         </div>
                                       ))}
                                     </RadioGroup>
                                   ) : (
-                                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-2">
                                       {group.options.map((opt) => (
                                         <div key={opt.value} className="flex items-center space-x-2">
                                           <Checkbox
@@ -1446,9 +2096,10 @@ const FarmerRegister = () => {
                                     </div>
                                   )}
                                 </div>
-                              ))}
+                                );
+                              })}
                             </div>
-                            {filteredCategorySpecs.length > 0 && (
+                            {filteredCategorySpecs.length > 0 && formData.productType !== "maize" && (
                               <div className="flex justify-center pt-2">
                                 <Button
                                   type="button"
@@ -1461,7 +2112,7 @@ const FarmerRegister = () => {
                                 </Button>
                               </div>
                             )}
-                          </>
+                          </div>
                         )}
 
                         {/* Rice: Specifications — show only after category mapped */}

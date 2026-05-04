@@ -1,1 +1,5 @@
 project_id = "ltzppvwsnektolxzggap"
+
+# Guest checkout is called with the anon key from the browser (no logged-in JWT).
+[functions.guest-checkout]
+verify_jwt = false

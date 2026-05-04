@@ -27,14 +27,32 @@ import { toast } from "sonner";
 
 interface ProfileDropdownProps {
   userName: string;
+  /** Login email (same account can use a different registered seller name). */
+  userEmail?: string | null;
   userPhone?: string | null;
   isVerified?: boolean;
+  /** When true, seller links go to dashboard instead of registration Sell page */
+  isFarmer?: boolean;
+  /** Farmer role / registered name still resolving — avoid buyer-style greeting. */
+  profileLabelLoading?: boolean;
 }
 
-export default function ProfileDropdown({ userName, userPhone, isVerified = false }: ProfileDropdownProps) {
+export default function ProfileDropdown({
+  userName,
+  userEmail,
+  userPhone,
+  isVerified = false,
+  isFarmer = false,
+  profileLabelLoading = false,
+}: ProfileDropdownProps) {
   const navigate = useNavigate();
   const { signOut } = useAuth();
   const firstName = userName?.split(" ")[0] || "User";
+  const triggerGreeting = profileLabelLoading
+    ? "Hi, …"
+    : isFarmer
+      ? `Hi, ${userName}`
+      : `Hi ${firstName}`;
 
   const handleSignOut = async () => {
     await signOut();
@@ -45,14 +63,24 @@ export default function ProfileDropdown({ userName, userPhone, isVerified = fals
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" className="gap-2 text-foreground font-medium">
-          <User className="w-4 h-4" />
-          Hi {firstName}
+        <Button variant="ghost" size="sm" className="gap-2 text-foreground font-medium max-w-[min(100vw-8rem,16rem)]">
+          <User className="w-4 h-4 shrink-0" />
+          <span className="truncate">{triggerGreeting}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72 p-0 min-h-[200px]">
         <div className="p-4 border-b border-border bg-card">
           <p className="font-semibold text-foreground text-base">{userName}</p>
+          {userEmail && (
+            <p className="text-xs text-muted-foreground mt-1 break-all" title={userEmail}>
+              Signing in as {userEmail}
+            </p>
+          )}
+          {isFarmer && (
+            <p className="text-xs text-muted-foreground mt-1">
+              Name above is your <span className="font-medium text-foreground">farmer name</span> from registration (not your email).
+            </p>
+          )}
           {userPhone && (
             <p className="text-sm text-muted-foreground mt-0.5 flex items-center gap-2">
               {userPhone}
@@ -78,8 +106,12 @@ export default function ProfileDropdown({ userName, userPhone, isVerified = fals
             </Link>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>
-            <Link to="/sell" className="flex items-center gap-3 cursor-pointer">
-              <FileUp className="w-4 h-4 text-muted-foreground" /> Post Your Requirement
+            <Link
+              to={isFarmer ? "/farmer-dashboard" : "/sell"}
+              className="flex items-center gap-3 cursor-pointer"
+            >
+              <FileUp className="w-4 h-4 text-muted-foreground" />{" "}
+              {isFarmer ? "Farmer Dashboard" : "Post Your Requirement"}
             </Link>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>

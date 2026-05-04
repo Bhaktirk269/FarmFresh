@@ -2,18 +2,55 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from './types';
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const stripEnv = (v: unknown) => String(v ?? "").trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
+const SUPABASE_URL = stripEnv(import.meta.env.VITE_SUPABASE_URL);
+const SUPABASE_PUBLISHABLE_KEY = stripEnv(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY);
 
-// Import the supabase client like this:
-// import { supabase } from "@/integrations/supabase/client";
+/** True if Supabase URL and key look valid (for showing config errors) */
+export const SUPABASE_CONFIG_OK = Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY && String(SUPABASE_URL).startsWith('https://'));
 
-export const supabase = createClient<Database>(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-  auth: {
-    storage: localStorage,
-    persistSession: true,
-    autoRefreshToken: true,
-    detectSessionInUrl: true,
-    flowType: 'pkce',
-  }
+const authOptions = {
+  storage: localStorage,
+  persistSession: true,
+  autoRefreshToken: true,
+  detectSessionInUrl: true,
+  flowType: 'pkce' as const,
+};
+
+function buildClient() {
+  const hasValidEnv = SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY && String(SUPABASE_URL).startsWith("https://");
+  const url = hasValidEnv ? SUPABASE_URL : "https://placeholder.supabase.co";
+  const key = hasValidEnv ? SUPABASE_PUBLISHABLE_KEY : "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBsYWNlaG9sZGVyIiwicm9sZSI6ImFub24iLCJpYXQiOjE2NDUxOTI4MDB9.x";
+  return createClient<Database>(url, key, { auth: authOptions });
+}
+
+const noop = () => {};
+const noopSub = { unsubscribe: noop };
+const emptyPromise = Promise.resolve({ data: { session: null }, error: null });
+const emptyQuery = () => ({
+  select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }), order: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }), single: () => Promise.resolve({ data: null, error: null }) }),
+  insert: () => ({ select: () => ({ single: () => Promise.resolve({ data: null, error: new Error("Not configured") }) }) }),
+  upsert: () => ({ select: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }),
 });
+
+let supabase: ReturnType<typeof createClient<Database>>;
+try {
+  supabase = buildClient();
+} catch {
+  supabase = {
+    auth: {
+      getSession: () => emptyPromise,
+      onAuthStateChange: () => ({ data: { subscription: noopSub } }),
+      signInWithPassword: () => Promise.resolve({ data: null, error: new Error("Supabase not configured") }),
+      signInWithOtp: () => Promise.resolve({ data: null, error: new Error("Supabase not configured") }),
+      signUp: () => Promise.resolve({ data: null, error: new Error("Supabase not configured") }),
+      verifyOtp: () => Promise.resolve({ data: null, error: new Error("Supabase not configured") }),
+      signInWithOAuth: () => Promise.resolve({ data: null, error: new Error("Supabase not configured") }),
+      signOut: () => Promise.resolve(),
+      refreshSession: () => emptyPromise,
+    },
+    from: () => emptyQuery(),
+  } as unknown as ReturnType<typeof createClient<Database>>;
+}
+
+export { supabase };

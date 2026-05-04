@@ -1,51 +1,48 @@
-import { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useState, useMemo } from "react";
+import { Link, useLocation, useNavigate, Navigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { CheckCircle2, FileText, Package, Building2, MapPin, Mail, User, Info, Phone, LayoutDashboard, Plus } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { CheckCircle2, FileText, Package, Building2, MapPin, Mail, User, Info, Phone, Loader2 } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { useIsFarmer } from "@/hooks/useIsFarmer";
+import { INDIAN_STATES, INDIAN_CITIES, getCitiesByState } from "@/data/indianLocations";
 
 const Sell = () => {
+  const location = useLocation();
   const navigate = useNavigate();
-  const { user, loading: authLoading } = useAuth();
-  const [isAlreadySeller, setIsAlreadySeller] = useState<boolean | null>(null);
+  const { user, loading: authLoading, signOut } = useAuth();
+  const { isFarmer, loading: farmerRoleLoading } = useIsFarmer();
+  const forceNewFarmer = !!(location.state as { forceNewFarmer?: boolean } | null)?.forceNewFarmer;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formData, setFormData] = useState({
     yourName: "",
     companyName: "",
     pincode: "",
     city: "",
-    state: "",
+    state: "karnataka",
     email: "",
     phone: "",
   });
 
   const handleChange = (field: string, value: string) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
+    setFormData((prev) => {
+      const next = { ...prev, [field]: value };
+      if (field === "state") next.city = "";
+      return next;
+    });
   };
 
-  // Check if current user is already a registered seller (has farmer profile)
-  useEffect(() => {
-    if (authLoading || !user) {
-      if (!authLoading && !user) setIsAlreadySeller(false);
-      return;
-    }
-    const check = async () => {
-      const { data } = await supabase
-        .from("farmers")
-        .select("id")
-        .eq("user_id", user.id)
-        .maybeSingle();
-      setIsAlreadySeller(!!data);
-    };
-    check();
-  }, [user, authLoading]);
+  const stateOptions = INDIAN_STATES;
+  const cityOptions = useMemo(
+    () => (formData.state ? getCitiesByState(formData.state) : INDIAN_CITIES),
+    [formData.state]
+  );
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,19 +82,45 @@ const Sell = () => {
     setIsSubmitting(true);
     toast.success("Business details saved. Proceeding to product details.");
     setIsSubmitting(false);
-    navigate("/farmer-register", { state: { fromSell: true, businessDetails: formData } });
+    const stateLabel = INDIAN_STATES.find((s) => s.value === state)?.label || state;
+    navigate("/farmer-register", { state: { fromSell: true, businessDetails: { ...formData, state: stateLabel } } });
   };
+
+  // Until auth finishes, do not show "Create account" — session restores from this browser via Supabase
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <Loader2 className="w-8 h-8 animate-spin text-primary" />
+        <span className="sr-only">Checking your account…</span>
+      </div>
+    );
+  }
+
+  // While resolving farmer role for logged-in user, show loader (avoids flashing registration UI)
+  if (user && farmerRoleLoading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <Loader2 className="w-8 h-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  // Existing farmer: redirect immediately (no Sell / Create account UI flash)
+  // Unless we explicitly want to create a NEW farmer account/profile.
+  if (user && !authLoading && !farmerRoleLoading && isFarmer && !forceNewFarmer) {
+    return <Navigate to="/farmer-dashboard" replace />;
+  }
 
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
 
       <div className="pt-24 pb-20 min-h-screen">
-        {/* Full-width progress bar – no slicing, all step names visible */}
+        {/* Full-width progress bar – only for users who are not yet registered farmers */}
         <div className="w-full border-b border-border bg-muted/20 py-4 mb-6">
           <div className="container mx-auto px-4">
             <p className="text-sm font-semibold text-foreground mb-3 text-center" id="registration-progress-label">
-              Seller registration progress
+              Farmer registration progress
             </p>
             <div
               className="grid grid-cols-3 sm:flex sm:flex-nowrap sm:items-center sm:justify-between gap-4 sm:gap-2 max-w-3xl mx-auto"
@@ -111,7 +134,7 @@ const Sell = () => {
                 <div className="w-8 h-8 rounded-full bg-green-600 flex items-center justify-center shrink-0">
                   <CheckCircle2 className="w-4 h-4 text-white" />
                 </div>
-                <span className="text-sm font-medium text-muted-foreground whitespace-nowrap">Create Account</span>
+                <span className="text-sm font-medium text-muted-foreground whitespace-nowrap">Account</span>
               </div>
               <div className="flex items-center gap-2 sm:flex-1 sm:min-w-0">
                 <div className="w-8 h-8 rounded-full bg-primary flex items-center justify-center shrink-0">
@@ -130,22 +153,36 @@ const Sell = () => {
         </div>
 
         <div className="container mx-auto px-4 max-w-2xl">
-          {/* Not logged in – prompt to sign in for seller registration (one login per person) */}
-          {!authLoading && !user && (
+          {/* Force-new-farmer mode: user is signed in as an existing farmer */}
+          {user && isFarmer && forceNewFarmer && (
             <Card className="mb-6 border-primary/30 bg-primary/5">
               <CardContent className="pt-6">
-                <div className="text-center py-4">
-                  <FileText className="w-12 h-12 text-primary mx-auto mb-3" />
-                  <CardTitle className="text-lg mb-2">Sign in to register as a seller</CardTitle>
-                  <CardDescription className="mb-4">
-                    Create or sign in to your account to start seller registration. One account per person.
-                  </CardDescription>
-                  <div className="flex flex-wrap gap-3 justify-center">
-                    <Button asChild>
-                      <Link to="/login" state={{ from: "/sell" }}>Sign In</Link>
+                <div className="text-center py-4 space-y-4">
+                  <FileText className="w-12 h-12 text-primary mx-auto" />
+                  <div className="space-y-2">
+                    <CardTitle className="text-lg">Create a new farmer profile</CardTitle>
+                    <CardDescription>
+                      You’re currently signed in with an account that already has a farmer profile. To add a new farmer’s
+                      personal details and product details, you must create a new account (one farmer profile per account).
+                    </CardDescription>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                    <Button
+                      variant="outline"
+                      onClick={() => navigate("/farmer-dashboard", { replace: true })}
+                    >
+                      Go to Farmer Dashboard
                     </Button>
-                    <Button variant="outline" asChild>
-                      <Link to="/consumer-register" state={{ from: "/sell" }}>Create Account</Link>
+                    <Button
+                      onClick={async () => {
+                        await signOut();
+                        navigate("/farmer-register", {
+                          replace: true,
+                          state: { fromSell: true, publicFarmerSignup: true, forceNewFarmer: true },
+                        });
+                      }}
+                    >
+                      Create new account
                     </Button>
                   </div>
                 </div>
@@ -153,38 +190,43 @@ const Sell = () => {
             </Card>
           )}
 
-          {/* Already registered seller – show dashboard link */}
-          {!authLoading && user && isAlreadySeller === true && (
-            <Card className="mb-6 border-green-600/30 bg-green-50 dark:bg-green-950/20">
+          {/* Not logged in – prompt to sign in for farmer registration (one login per person) */}
+          {!user && (
+            <Card className="mb-6 border-primary/30 bg-primary/5">
               <CardContent className="pt-6">
-                <div className="flex items-center gap-3 mb-2">
-                  <CheckCircle2 className="w-8 h-8 text-green-600 shrink-0" />
+                <div className="text-center py-4 space-y-4">
+                  <FileText className="w-12 h-12 text-primary mx-auto" />
                   <div>
-                    <CardTitle className="text-lg">You're already a registered seller</CardTitle>
-                    <CardDescription>One login = one seller profile. Go to your seller dashboard to manage products and profile.</CardDescription>
+                    <CardTitle className="text-lg mb-2">Already a farmer?</CardTitle>
+                    <CardDescription className="mb-4">
+                      Sign in with the same phone or email you used when you registered. You will go straight to your farmer dashboard.
+                    </CardDescription>
+                    <Button asChild className="w-full sm:w-auto">
+                      <Link to="/farmer-sign-in" state={{ from: "/sell" }}>Sign in to farmer dashboard</Link>
+                    </Button>
                   </div>
-                </div>
-                <div className="flex flex-wrap gap-3 mt-4">
-                  <Button onClick={() => navigate("/farmer-dashboard")} className="gap-2">
-                    <LayoutDashboard className="w-4 h-4" /> Go to Seller Dashboard
-                  </Button>
-                  <Button variant="outline" onClick={() => navigate("/farmer-register", { state: { addProductOnly: true } })} className="gap-2">
-                    <Plus className="w-4 h-4" /> Add Product
-                  </Button>
+                  <div className="border-t border-border pt-4">
+                    <p className="text-sm text-muted-foreground mb-3">New to FarmFresh? Create one account (you can buy and sell with it).</p>
+                    <Button variant="outline" asChild className="w-full sm:w-auto">
+                      <Link to="/farmer-register" state={{ fromSell: true, publicFarmerSignup: true }}>
+                        Create a new account
+                      </Link>
+                    </Button>
+                  </div>
                 </div>
               </CardContent>
             </Card>
           )}
 
-          {/* Success banner (only when logged in and not already seller) */}
-          {user && !isAlreadySeller && (
+          {/* Success banner (only when logged in and not already farmer) */}
+          {user && !isFarmer && (
           <div className="rounded-lg bg-green-600/10 border border-green-600/20 text-green-800 dark:text-green-200 px-4 py-3 mb-6 text-center text-sm font-medium">
-            Complete registration: add personal details, then product details to go to your seller dashboard.
+            Complete registration: add personal details, then product details to go to your farmer dashboard.
           </div>
           )}
 
-          {/* Business Details form – only when logged in and not already seller */}
-          {user && !isAlreadySeller && (
+          {/* Business Details form – only when logged in and not yet a registered farmer */}
+          {user && !isFarmer && (
           <>
           {/* Title and form card */}
           <Card className="border-border shadow-sm">
@@ -259,38 +301,42 @@ const Sell = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="city" className="text-foreground">
-                      City <span className="text-destructive">*</span>
-                    </Label>
-                    <div className="relative">
-                      <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                      <Input
-                        id="city"
-                        type="text"
-                        placeholder="e.g. Mangalore"
-                        value={formData.city}
-                        onChange={(e) => handleChange("city", e.target.value)}
-                        className="pl-10"
-                        required
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
                     <Label htmlFor="state" className="text-foreground">
                       State <span className="text-destructive">*</span>
                     </Label>
-                    <div className="relative">
-                      <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                      <Input
-                        id="state"
-                        type="text"
-                        placeholder="e.g. KA"
-                        value={formData.state}
-                        onChange={(e) => handleChange("state", e.target.value)}
-                        className="pl-10"
-                        required
-                      />
-                    </div>
+                    <Select
+                      value={formData.state || " "}
+                      onValueChange={(v) => handleChange("state", v === " " ? "" : v)}
+                    >
+                      <SelectTrigger id="state" className="w-full">
+                        <SelectValue placeholder="Select state" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value=" ">Select state</SelectItem>
+                        {stateOptions.map((s) => (
+                          <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="city" className="text-foreground">
+                      City <span className="text-destructive">*</span>
+                    </Label>
+                    <Select
+                      value={formData.city || " "}
+                      onValueChange={(v) => handleChange("city", v === " " ? "" : v)}
+                    >
+                      <SelectTrigger id="city" className="w-full">
+                        <SelectValue placeholder={formData.state ? "Select city" : "Select state first"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value=" ">Select city</SelectItem>
+                        {cityOptions.map((c) => (
+                          <SelectItem key={c.value} value={c.label}>{c.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
                 </div>
 

@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { useAuth } from "@/hooks/useAuth";
+import { supabase } from "@/integrations/supabase/client";
 
 const ConsumerRegister = () => {
   const navigate = useNavigate();
@@ -24,12 +25,26 @@ const ConsumerRegister = () => {
   });
   const [isRegistered, setIsRegistered] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
+  const [cooldownNow, setCooldownNow] = useState<number>(() => Date.now());
+
+  const cooldownSecondsLeft =
+    cooldownUntil && cooldownUntil > cooldownNow ? Math.ceil((cooldownUntil - cooldownNow) / 1000) : 0;
+
+  useEffect(() => {
+    if (!cooldownUntil) return;
+    const t = window.setInterval(() => setCooldownNow(Date.now()), 250);
+    return () => window.clearInterval(t);
+  }, [cooldownUntil]);
 
   useEffect(() => {
     if (user) {
-      const from = (location.state as { from?: string } | null)?.from;
-      if (from === "/sell") {
-        navigate("/sell", { replace: true });
+      const state = location.state as { from?: string; forceNewFarmer?: boolean } | null;
+      const from = state?.from;
+      if (from === "/farmer-register") {
+        navigate("/farmer-register", { state, replace: true });
+      } else if (from === "/sell") {
+        navigate("/sell", { state, replace: true });
       } else {
         navigate("/consumer-dashboard", { replace: true });
       }
@@ -42,6 +57,11 @@ const ConsumerRegister = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (cooldownSecondsLeft > 0) {
+      toast.info(`Please wait ${cooldownSecondsLeft}s and try again.`);
+      return;
+    }
     
     // Check each required field individually and show specific error
     // Trim values to handle whitespace-only inputs
@@ -104,8 +124,10 @@ const ConsumerRegister = () => {
                  errorMessage.includes("rate limit") || 
                  errorMessage.includes("security purposes") ||
                  errorMessage.includes("wait")) {
-        // Suppress security/rate limit messages - show generic message instead
-        toast.error("Please wait a moment and try again");
+        // Supabase rate-limit / security cooldown
+        const until = Date.now() + 60_000;
+        setCooldownUntil(until);
+        toast.info("Too many attempts. Please wait 60 seconds and try again.");
       } else {
         toast.error(error.message || "Registration failed. Please try again.");
       }
@@ -117,6 +139,19 @@ const ConsumerRegister = () => {
       setIsLoading(false);
       toast.error("Please check your email to confirm your account before logging in.");
       return;
+    }
+
+    // Ensure profile and consumer role exist in database (in case DB trigger did not run)
+    const uid = data?.user?.id ?? data?.session?.user?.id;
+    if (uid) {
+      await supabase.from("profiles").upsert(
+        { user_id: uid, full_name: formData.fullName.trim(), email: formData.email.trim(), phone: formData.phone?.trim() || null, updated_at: new Date().toISOString() },
+        { onConflict: "user_id" }
+      );
+      await supabase.from("user_roles").upsert(
+        { user_id: uid, role: "consumer" },
+        { onConflict: "user_id,role" }
+      );
     }
 
     // Wait a moment for auth state to update
@@ -240,8 +275,22 @@ const ConsumerRegister = () => {
                         />
                       </div>
 
-                      <Button type="submit" variant="warm" size="lg" className="w-full" disabled={isLoading}>
-                        {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <>Create Account <ArrowRight className="w-5 h-5" /></>}
+                      <Button
+                        type="submit"
+                        variant="warm"
+                        size="lg"
+                        className="w-full"
+                        disabled={isLoading || cooldownSecondsLeft > 0}
+                      >
+                        {isLoading ? (
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                        ) : cooldownSecondsLeft > 0 ? (
+                          <>Try again in {cooldownSecondsLeft}s</>
+                        ) : (
+                          <>
+                            Create Account <ArrowRight className="w-5 h-5" />
+                          </>
+                        )}
                       </Button>
                     </form>
                   </CardContent>

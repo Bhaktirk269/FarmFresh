@@ -2,6 +2,8 @@ import { Link, useLocation } from "react-router-dom";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Sprout, MessageCircle, HelpCircle, MapPin } from "lucide-react";
 import ProfileDropdown from "@/components/ProfileDropdown";
+import { useAuth } from "@/hooks/useAuth";
+import { useIsFarmer } from "@/hooks/useIsFarmer";
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
@@ -37,6 +39,12 @@ const DashboardLayout = ({
 }: DashboardLayoutProps) => {
   const location = useLocation();
   const firstName = userName?.split(" ")[0] || "User";
+  const { user: layoutUser, loading: authLoading } = useAuth();
+  const { isFarmer, loading: farmerLoading } = useIsFarmer();
+  const sellerLink =
+    layoutUser && !authLoading && !farmerLoading && isFarmer ? "/farmer-dashboard" : "/sell";
+  const sellerLabel =
+    layoutUser && !authLoading && !farmerLoading && isFarmer ? "Farmer Dashboard" : "Sell";
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -53,10 +61,10 @@ const DashboardLayout = ({
 
             <nav className="hidden md:flex items-center gap-6">
               <Link
-                to="/sell"
+                to={sellerLink}
                 className="text-sm font-medium text-muted-foreground hover:text-primary transition-colors"
               >
-                Sell
+                {sellerLabel}
               </Link>
               <Link
                 to="/consumer-dashboard"
@@ -69,6 +77,7 @@ const DashboardLayout = ({
                 userName={userName}
                 userPhone={userPhone ?? undefined}
                 isVerified={isVerified}
+                isFarmer={!farmerLoading && isFarmer}
               />
 
               <Link

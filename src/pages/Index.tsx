@@ -1,9 +1,49 @@
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { ArrowRight, Sprout, Star, ShieldCheck, MessageCircle, Play } from "lucide-react";
+import { ArrowRight, Sprout, Star, ShieldCheck, MessageCircle, Play, Loader2 } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import heroFarm from "@/assets/hero-farm.jpg";
+import { useAuth } from "@/hooks/useAuth";
+import { useIsFarmer } from "@/hooks/useIsFarmer";
+
+/** Existing sellers: dashboard. Everyone else: /sell registration */
+function SellerEntryButtonHero() {
+  const { user, loading: authLoading } = useAuth();
+  const { isFarmer, loading: farmerLoading } = useIsFarmer();
+  if (user && (authLoading || farmerLoading)) {
+    return (
+      <div className="flex-1">
+        <Button size="lg" variant="secondary" className="w-full gap-2" disabled>
+          <Loader2 className="w-5 h-5 animate-spin" />
+        </Button>
+      </div>
+    );
+  }
+  const to = user && isFarmer ? "/farmer-dashboard" : "/sell";
+  const label = user && isFarmer ? "Farmer Dashboard" : "Sell Produce";
+  return (
+    <Link to={to} className="flex-1">
+      <Button size="lg" variant="secondary" className="w-full gap-2">
+        {label}
+      </Button>
+    </Link>
+  );
+}
+
+function SellerEntryButtonOutline() {
+  const { user, loading: authLoading } = useAuth();
+  const { isFarmer, loading: farmerLoading } = useIsFarmer();
+  const to = user && !authLoading && !farmerLoading && isFarmer ? "/farmer-dashboard" : "/sell";
+  const label = user && !authLoading && !farmerLoading && isFarmer ? "Farmer Dashboard" : "Register as Farmer";
+  return (
+    <Link to={to}>
+      <Button variant="outline" size="lg">
+        {label}
+      </Button>
+    </Link>
+  );
+}
 
 const Index = () => {
   return (
@@ -88,11 +128,7 @@ const Index = () => {
               </p>
             </div>
             <div className="relative z-10 flex flex-col sm:flex-row gap-3">
-              <Link to="/sell" className="flex-1">
-                <Button size="lg" variant="secondary" className="w-full gap-2">
-                  Sell Produce
-                </Button>
-              </Link>
+              <SellerEntryButtonHero />
               <Link to="/consumer-register" className="flex-1">
                 <Button size="lg" variant="outline" className="w-full border-primary-foreground text-primary-foreground hover:bg-primary-foreground/10 gap-2">
                   <Play className="w-4 h-4" /> Buy Fresh
@@ -113,9 +149,7 @@ const Index = () => {
                 Register as Consumer <ArrowRight className="w-5 h-5" />
               </Button>
             </Link>
-            <Link to="/sell">
-              <Button variant="outline" size="lg">Register as Farmer</Button>
-            </Link>
+            <SellerEntryButtonOutline />
           </div>
         </div>
       </section>

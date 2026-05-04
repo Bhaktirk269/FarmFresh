@@ -69,7 +69,15 @@ const Footer = () => {
           </div>
         </div>
 
-        <div className="border-t border-primary-foreground/20 mt-8 pt-8 text-center text-sm text-primary-foreground/60">
+        <div className="border-t border-primary-foreground/20 mt-8 pt-8 text-center text-sm text-primary-foreground/60 space-y-2">
+          <p className="flex flex-wrap justify-center gap-x-4 gap-y-1">
+            <Link to="/terms" className="hover:text-secondary underline-offset-2 hover:underline">
+              Terms of Service
+            </Link>
+            <Link to="/privacy" className="hover:text-secondary underline-offset-2 hover:underline">
+              Privacy Policy
+            </Link>
+          </p>
           <p>© 2024 FarmFresh. All rights reserved. Empowering Indian Agriculture.</p>
         </div>
       </div>

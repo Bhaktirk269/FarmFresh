@@ -1,0 +1,382 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\renewcommand\IEEEkeywordsname{Keywords}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[american]{babel}
+
+% --- IEEE-friendly essentials ---
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{listings}
+\usepackage{amsmath,amssymb}
+\usepackage{mathtools}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{verbatim}
+\usepackage{cite}
+
+% Keep hyperref LAST; hidelinks avoids colored boxes.
+\usepackage[bookmarks=false,hidelinks]{hyperref}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+
+\makeatletter
+\let\old@ps@headings\ps@headings
+\let\old@ps@IEEEtitlepagestyle\ps@IEEEtitlepagestyle
+\def\confheader#1{%
+% for all pages except the first
+\def\ps@headings{%
+\old@ps@headings%
+\def\@oddhead{\strut\hfill#1\hfill\strut}%
+\def\@evenhead{\strut\hfill#1\hfill\strut}%
+}%
+% for the first page
+\def\ps@IEEEtitlepagestyle{%
+\old@ps@IEEEtitlepagestyle%
+\def\@oddhead{\strut\hfill#1\hfill\strut}%
+\def\@evenhead{\strut\hfill#1\hfill\strut}%
+}%
+\ps@headings%
+}
+\makeatother
+
+%\confheader{%
+%9th Workshop on Communication Networks and Power Systems (WCNPS 2024)
+%}
+
+\begin{document}
+
+\title{Farm Fresh Connect: An E-Commerce System
+Linking Local Farmers and Consumers}
+
+
+
+\author{\IEEEauthorblockN{Shashidhar G Koolagudi ,Keerthan Kumar T G,Bhakti R Karchi, Gnanaeashwari KN, Sima Kumari }
+Department of Computer Science and Engineering \\
+National Institute of Technology Karnataka\\
+Surathkal, Mangalore, India \\
+bhaktirajukarchi.221cs116@nitk.edu.in\IEEEauthorrefmark{1},gnanaeashwarikn.221cs218@nitk.edu.in\IEEEauthorrefmark{1}\\
+simakumari.221cs250@nitk.edu.in}
+
+
+\IEEEoverridecommandlockouts
+\IEEEpubid{\makebox[\columnwidth]{Copyright Notice }
+\hspace{\columnsep}\makebox[\columnwidth]{ }}
+\maketitle
+\begin{abstract}
+Smallholder farmers frequently face poor market access and opaque pricing, while consumers increasingly seek locally sourced produce with trustworthy product information. Traditional intermediaries widen this gap and offer limited digital traceability. This paper presents Farm Fresh Connect, a web-based farm-to-consumer marketplace that connects farmers and buyers through unified product discovery, account-based onboarding for both roles, rich product listings (with photos/video/PDF), geographic discovery of nearby producers, and a cart-to-checkout purchase flow.
+
+The prototype focuses on \textbf{non-perishable cereals/grains} (rice, wheat, maize, jowar, ragi) and supports structured quality attributes such as \textit{grade}, \textit{moisture content}, \textit{purity}, \textit{origin}, and \textit{harvest date}, alongside additional listing descriptors encoded as feature tags. The platform is implemented as a single-page application using React and TypeScript with Vite, client-side routing, and structured asynchronous data access. Persistence, identity, and policy enforcement rely on Supabase: a PostgreSQL database with row-level security, authentication, and object storage for media. A tiered access model (Prime membership) is implemented per farmer to gate contact details for buyers within the UI and database policies.
+
+Together, Farm Fresh Connect demonstrates a practical, low-footprint pattern for digitizing short food supply chains without operating a bespoke application server, and provides a basis for future work on logistics, quality assurance, and scalability under higher concurrency and regulatory requirements.
+
+\end{abstract}
+
+\begin{IEEEkeywords}
+Agricultural supply chain, e-commerce, React, Supabase, PostgreSQL, row-level security, Razorpay, geolocation.
+\end{IEEEkeywords}
+
+\section{Introduction}
+The global food supply chain frequently suffers from a critical disconnect at the last mile the vital link between the grower and the end consumer. While modern logistics have advanced, many small-scale farmers remain tethered to limited local channels, while consumers often rely on large-scale supermarkets where the term local serves more as a marketing label than a verifiable connection. This gap persists not due to a lack of demand for farm-fresh products, but because of three fundamental practical hurdles: discovery (identifying available local produce in real-time), trust (verifying product quality and origin), and payment (securing digital transactions without the friction of cash-only exchanges).
+
+Digital marketplaces offer a logical solution to bridge this gap, yet the technical barrier to entry remains high. For independent developers or small teams, the challenge lies in balancing a sophisticated, modern user interface with a robust, secure backend. A purely front-end prototype is insufficient for real-world commerce, as sensitive operations—such as payment processing and identity management—require server-side boundaries to ensure security and data integrity.
+
+This paper presents Farm Fresh Connect, a prototype web-based marketplace designed to facilitate direct transactions between farmers and consumers. The platform enables farmers to manage digital storefronts and media-rich listings, while providing consumers with a seamless catalog-to-checkout experience. By incorporating location-aware browsing, the application prioritizes proximity, reflecting the natural geographic constraints of fresh produce commerce.
+
+Technically, Farm Fresh Connect is built using a modern full-stack architecture that emphasizes scalability and security within a manageable hosting model. The client-side is developed using React and TypeScript (bundled via Vite), while the backend infrastructure is powered by Supabase. By leveraging Supabase’s managed PostgreSQL database, authentication, and Row-Level Security (RLS) policies, the system ensures data isolation between users. Furthermore, the integration of Razorpay via Supabase Edge Functions moves sensitive payment logic away from the client-side, providing a secure "vertical slice" of a production-ready application. This work demonstrates that a comprehensive agricultural marketplace—encompassing accounts, media storage, and secure payments—is achievable through a strategic combination of modern cloud-native tools.
+
+
+
+\section{Background and Motivation}
+
+\subsection{The Agricultural Marketing Gap}
+Agriculture remains a foundational economic sector; however, for small-scale producers, the marketing phase often presents the most significant hurdle. Despite producing high-quality yields, many farmers remain reliant on a limited pool of familiar buyers, local \textit{mandi} dynamics, or informal intermediaries. These traditional channels often suffer from a lack of price transparency and limited bargaining power for the grower.
+
+Conversely, there is a growing demand among urban and semi-urban consumers for fresh, locally sourced food. While retail chains and large e-commerce platforms dominate the market, they often fail to provide a genuine connection to the producer. This information gap manifests in several practical ways:
+
+\begin{itemize}
+    \item \textbf{Discovery:} Consumers lack real-time data on what is available, in what quantity, and from which specific nearby sellers.
+
+    \item \textbf{Scalability:} Existing informal tools-such as chat applications or spreadsheets-cannot support repeatable transactions or provide reliable records for pricing and delivery.
+
+    \item \textbf{Timing:} Given the perishability of fresh goods, a static catalog is insufficient; a dynamic, location-aware marketplace is required to match seasonal supply with local demand.
+\end{itemize}
+
+\subsection{Technical and Social Motivation}
+The primary objective of \textbf{Farm Fresh Connect} is to shorten the farmer-consumer link through a robust digital framework that a small development team can realistically deploy and maintain. The project is driven by three core motivations:
+
+\subsubsection{Democratizing Marketplace Infrastructure}
+Building a secure, full-stack marketplace often requires a massive infrastructure footprint. A major motivation for this work was to prove that by using a managed backend---\textbf{Supabase}-a project can implement enterprise-grade features like Authentication, Row-Level Security (RLS), and media storage without the overhead of managing a custom server stack. This allows the focus to remain on the marketplace logic rather than infrastructure maintenance.
+
+\subsubsection{Securing the Transactional Pipeline}
+A critical technical motivation was the implementation of ``explicit boundaries'' for financial flows. Recognizing that a client-side prototype is insufficient for real-world commerce, this project motivates the use of \textbf{Supabase Edge Functions}. By moving \textbf{Razorpay} integration to a server-side environment, we ensure that sensitive payment logic is isolated from the browser, mitigating security risks during the checkout process.
+
+\subsubsection{Geographic Relevance in Logistics}
+Fresh produce markets are inherently local. Logistics costs and perishability dictate that discovery must be proximity-based. The motivation behind incorporating \textbf{Location-Awareness} is to mirror the real-world mental model of consumers---who prioritize ``someone closer''---thereby reducing the carbon footprint and delivery time associated with agricultural trade.
+
+\subsection{Product Scope: Non-Perishable Catalog}
+In this prototype, the marketplace focuses on \textbf{non-perishable} (or relatively long shelf-life) products to simplify storage, reduce spoilage risk, and make the order-to-delivery window more realistic for smallholder logistics. The catalog includes items such as:
+\begin{itemize}
+    \item \textbf{Cereals/grains (implemented):} rice, wheat, maize, jowar, ragi
+\end{itemize}
+In the current implementation, all products are stored under the database category \texttt{cereals}, and the specific cereal type (e.g., wheat vs. rice) is surfaced in the UI using listing feature tags (e.g., \texttt{productType:Wheat}). This scope also makes it easier to attach \textbf{quality-oriented specifications} and maintain consistent inventory records.
+
+\subsection{Data Structure}
+Transactions are grouped into blocks. Each block contains a list of transactions, a timestamp, and a unique hash of the previous block. This linking creates a chain of blocks (hence the name "blockchain"), where each block is cryptographically secured, ensuring data integrity.
+
+\subsection{Motivation for the Proposed System}
+The motivation behind this work is to address the existing
+gaps by developing a comprehensive digital platform that
+enables direct farmer-to-farmer transactions. By integrating a
+digital marketplace with logistics, secure payment systems,
+and quality assurance mechanisms, the proposed solution
+aims to eliminate intermediaries and introduce transparency
+into the supply chain. The platform is designed to empower
+farmers with better pricing control, improved market access,
+and reduced operational challenges.
+Furthermore, the system leverages modern web and mobile
+technologies to ensure accessibility and usability in rural
+environments. Features such as real-time pricing, GPS-based
+tracking, multilingual support, and offline capabilities make the platform practical and inclusive. Ultimately, the goal is to
+enhance the efficiency, transparency, and sustainability of agri-
+cultural trade.
+
+
+
+
+
+
+
+\section{System Design}
+The architecture of \textbf{Farm Fresh Connect} is governed by several key design principles intended to bridge the gap between a student-led prototype and a production-ready system.
+
+\subsection{Event-driven Order Ingestion}
+The primary goal is to treat each order as a discrete ingestion step with a defined lifecycle. This ensures that downstream actors (consumers and farmers) can react to state changes rather than relying on ad-hoc communication. Orders are written transactionally to \texttt{orders} and \texttt{order\_items} in PostgreSQL, where a \texttt{status} field acts as a state machine.
+
+\subsection{Scalability and Throughput}
+The platform is designed to support growth in concurrent users without a full architectural rewrite. By utilizing \textbf{Supabase} and \textbf{PostgreSQL}, the system scales horizontally at the platform tier. Performance on hot paths, such as catalog browsing, is optimized through strategic indexing and client-side caching.
+
+\subsection{Data Consistency and Traceability}
+To avoid lost orders or inconsistent cart states, the system enforces strict relational integrity via Foreign Keys. Furthermore, the architecture improves traceability by capturing line-item snapshots (e.g., \texttt{unit\_price} and \texttt{product\_name}) at the moment of transaction, preserving historical accuracy against future catalog updates.
+
+\subsection{Security and Privacy by Design}
+Following the principle of least privilege, \textbf{Row-Level Security (RLS)} enforces data access at the persistence layer. Sensitive operations and API secrets, specifically for \textbf{Razorpay} integration, are isolated within \textbf{Supabase Edge Functions} to prevent exposure in the client-side bundle.
+
+\subsection{Reliability and Maintainability}
+The system implements idempotent-style constraints (e.g., unique constraints on cart items) to prevent duplicate processing during network retries. Maintainability is achieved through a modular frontend structure and versioned database migrations, ensuring that new features, such as additional payment methods, can be integrated with localized changes.
+
+\subsection{Performance and Responsiveness}
+To ensure fast perceived load times, the application utilizes \textbf{Vite} for code-splitting and asset optimization. Location-aware queries rely on indexed geographic computations (\texttt{get\_farmers\_near\_me}) to provide high-speed discovery of nearby producers without performing expensive full-table scans.
+
+\subsection{Product Specifications and Listing Quality}
+To support trustworthy discovery in a grain/cereals marketplace, each product listing carries \textbf{quality and origin specifications} in addition to price and quantity. In the database schema, these fields include \texttt{grade}, \texttt{moisture\_content}, \texttt{purity}, \texttt{origin}, and \texttt{harvest\_date}, and they are displayed on the product detail screen as a dedicated ``Product Specifications'' card.
+
+In addition, flexible listing descriptors are represented as \texttt{features[]} tags. This includes:
+\begin{itemize}
+    \item \textbf{Product type tags:} e.g., \texttt{productType:rice} to show wheat/rice/maize/jowar/ragi under the single \texttt{cereals} category.
+    \item \textbf{Search/filter specs:} e.g., \texttt{spec:processingType=steam} and broken-ratio descriptors used by buyer-side filters.
+    \item \textbf{Media attachments:} e.g., \texttt{mediaGallery:*}, \texttt{mediaVideo:*}, \texttt{mediaPdf:*} for multi-photo listings and supplementary documents.
+\end{itemize}
+
+
+
+
+
+\section{System Architecture}
+The \textbf{Farm Fresh Connect} architecture is organized into a modular, multi-layered stack designed to maximize developer velocity while maintaining enterprise-grade security and performance.
+\subsection{Architectural Overview}
+The multi-layered interaction between the React frontend, the Supabase managed backend, and external services like Razorpay and Amazon Location is illustrated in Fig.2
+
+\begin{figure*}[htbp]
+    \centering
+    \includegraphics[width=0.48\textwidth]{system arch.png}
+    \caption{System Architecture of Farm Fresh Connect: A Vertical Slice Implementation.}
+    \label{fig:architecture}
+\end{figure*}
+
+\subsection{User Interface Layer}
+The presentation tier is implemented as a high-performance Single Page Application (SPA) using \textbf{React} and \textbf{TypeScript}, bundled via \textbf{Vite} \cite{r2,r3}. The UI is hosted on \textbf{Vercel} to leverage global CDN distribution \cite{r6}. Key architectural components of this layer include:
+\begin{itemize}
+    \item \textbf{Component Architecture:} Utilizing \textbf{Tailwind CSS} and \textbf{Radix/shadcn} UI primitives for a consistent, accessible design system.
+    \item \textbf{State Management:} \textbf{React Router} manages navigation flows \cite{r10}, while \textbf{TanStack Query (React Query)} coordinates server-state synchronization, including asynchronous loading, error handling, and cache invalidation \cite{r9}.
+\end{itemize}
+
+\subsection{Integration and Ingestion Layer}
+This layer serves as the secure conduit for data movement. Rather than a traditional message bus, the system utilizes an API-driven ingestion model:
+\begin{itemize}
+    \item \textbf{Supabase Client:} Provides authenticated access to database APIs and Storage buckets \cite{r4}.
+    \item \textbf{Payment Integration:} \textbf{Razorpay} is integrated via \textbf{Supabase Edge Functions}, ensuring that sensitive API keys and transaction signing remain server-side \cite{r7,r4}.
+    \item \textbf{Spatial Data:} Integration with \textbf{Amazon Location Services} (or equivalent utilities) enables proximity-based ``near me'' search filters for fresh produce \cite{r8}.
+\end{itemize}
+
+\subsection{Business Logic and Processing Layer}
+The project adopts a distributed logic model to minimize infrastructure overhead:
+\begin{itemize}
+    \item \textbf{Client-Side:} Handles session-aware navigation, cart calculations, and schema-based form validation using \textbf{Zod} and \textbf{React Hook Form}.
+    \item \textbf{Database-Tier:} \textbf{PostgreSQL} acts as the primary source of truth. Business rules are encoded directly into the schema via Foreign Keys, Triggers, and \textbf{Row-Level Security (RLS)} policies.
+    \item \textbf{Serverless-Tier:} Privileged operations that require a trusted environment are isolated within \textbf{Edge Functions}.
+\end{itemize}
+
+\subsection{Data Layer}
+All structured business data resides within a managed \textbf{PostgreSQL} instance on Supabase \cite{r5,r4}. The schema follows a relational model encompassing \texttt{profiles}, \texttt{farmers}, \texttt{products}, and \texttt{orders}. Central to this layer is \textbf{RLS}, which enforces tenant boundaries, ensuring consumers can only access their personal order history while farmers can only view items they are responsible for fulfilling \cite{r4}.
+
+\subsection{Reporting and Deployment}
+\begin{itemize}
+    \item \textbf{Reporting:} Analytical summaries are generated on-the-fly via the frontend, utilizing \textbf{Recharts} to visualize marketplace trends and sales metrics directly from live or cached Supabase views.
+    \item \textbf{Operations:} The deployment workflow is split between \textbf{Vercel} (for frontend CI/CD and edge caching) and the \textbf{Supabase CLI} (for database migrations and function deployments). This infrastructure-as-code approach ensures reproducible environments and simplified debugging.
+\end{itemize}
+\section{Design Methodologies}
+Design methodology encompasses the principles and repeatable practices used to transform abstract requirements into a functioning system. This approach dictates how software is structured, how data is protected, and where specific logic is executed. A rigorous methodology reduces ad-hoc decision-making, ensuring that security and performance are integrated early in the development lifecycle rather than as afterthoughts.
+
+\subsection{Modular Frontend Architecture}
+The frontend architecture adopts a feature-based modularity typical of modern React applications. This separation ensures that the core application shell remains decoupled from specific business modules.
+
+\subsubsection{Feature Isolation}
+Routes are mapped to independent modules within the \texttt{pages/} directory. Reusable presentation logic resides in \texttt{components/}, while the core design system is maintained under \texttt{components/ui/}. Cross-cutting concerns, such as authentication and cart state, are isolated within custom React hooks and Context providers.
+
+\subsubsection{Data Orchestration}
+By utilizing \textbf{TanStack Query}, the application separates remote data synchronization from the component tree. This modularity allows for the independent evolution of features—such as checkout or farmer dashboards—without requiring a rewrite of the main application architecture, effectively supporting lazy loading and clear testing boundaries.
+
+\subsection{Backend and API Methodologies}
+The project eschews a monolithic custom server in favor of a \textbf{Backend-as-a-Service (BaaS)} model powered by Supabase.
+
+\subsubsection{Interface and Identity}
+The backend interface is primarily driven by \textbf{PostgREST}, which exposes table-backed resources and Remote Procedure Calls (RPCs). Identity management is centralized in Supabase Auth, while binary assets are handled via managed Storage.
+
+\subsubsection{Privileged Execution}
+Following the ``small surface area'' principle, \textbf{Supabase Edge Functions} are reserved exclusively for operations that must not run in the browser, such as \textbf{Razorpay} payment processing. API evolution is managed through versioned SQL migrations, which serve as the definitive contract for schema and policy changes.
+
+\subsection{Database Design and Query Optimization}
+The persistence layer is engineered for integrity and performance, utilizing PostgreSQL's relational strengths.
+\subsubsection{Relational Modeling}
+Core entities (farmers, products, orders, etc.) are modeled in Third Normal Form (3NF). The complete database schema and the relationships between identity, commerce, and feedback entities are shown in Fig.2.
+
+\subsection{Database Design and Query Optimization}
+% reference the figure in the text:
+Core entities (farmers, products, orders, etc.) are modeled in Third Normal Form (3NF). The complete database schema and the relationships between identity, commerce, and feedback entities are shown in Fig.2.
+
+\begin{figure*}[htbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{ER.png}
+    \caption{Entity-Relationship Diagram (ERD) detailing the marketplace schema and inter-table constraints.}
+    \label{fig:er_diagram}
+\end{figure*}
+
+\subsubsection{Relational Modeling}
+Core entities (farmers, products, orders, etc.) are modeled in \textbf{Third Normal Form (3NF)}. Foreign keys tie line items to headers, significantly reducing data anomalies such as orphan rows or inconsistent seller references at the time of insertion.
+
+\subsubsection{Optimization and Traceability}
+Read paths rely on indexes mapped to frequent filters, such as geographic location and order status. Traceability is maintained through row-level timestamps and \textbf{line-item snapshots} (e.g., storing the \texttt{unit\_price} at the moment of sale), ensuring that historical financial records remain interpretable even after catalog updates.
+
+\subsection{Business Logic Implementation}
+Business logic is distributed across three distinct tiers to balance speed and security:
+\begin{itemize}
+    \item \textbf{Client-side:} Handles UI workflows, form validation via \textbf{Zod}, and cart state management.
+    \item \textbf{Database-tier:} Enforces invariants and access rules via SQL constraints and \textbf{Row-Level Security (RLS)}.
+    \item \textbf{Serverless-tier:} Executes payment-sensitive logic and privileged operations.
+\end{itemize}
+This separation keeps routine operations fast by allowing direct database communication while preventing secret leakage.
+
+\subsection{Deployment and Scalability}
+The deployment strategy leverages provider-level horizontal scaling. The built SPA is hosted on \textbf{Vercel} for edge-cached delivery, while Supabase manages the stateful database and serverless execution. The methodology emphasizes keeping the client stateless, with growth managed through PostgreSQL index tuning, read replicas, and the potential for asynchronous processing via database webhooks.
+\section {Work Done}
+\subsection{Implementation Environment}
+The development environment was designed to be distributed yet lightweight, utilizing a split-architecture model. The system was developed locally using \textbf{Node.js} and \textbf{Vite}, while offloading the data plane (Authentication, Database, and Storage) to a managed \textbf{Supabase Cloud} project. This approach eliminated the need for maintaining local database instances and custom API servers, requiring only a standard development machine with access to the repository and cloud environment variables.
+
+\subsection{Frontend Development}
+The client-side application was developed as a \textbf{React 18} Single Page Application (SPA) using \textbf{TypeScript}.
+
+\subsubsection{Development Workflow}
+Daily development utilized \textbf{npm} for package management and the Vite development server for hot-module replacement (HMR). The build pipeline included \texttt{npm run build} for production optimization and \texttt{npm run lint} for code quality enforcement.
+
+\subsubsection{Library Stack}
+Styling was managed via \textbf{Tailwind CSS}, while \textbf{React Router} handled client-side navigation. Remote state synchronization was managed through \textbf{TanStack Query}, and complex form logic was implemented using \textbf{React Hook Form} with \textbf{Zod} for schema-based validation. Browser-level configuration was injected via \texttt{.env} files using the \texttt{VITE\_*} prefix.
+
+\subsection{Backend and Database Environment}
+The project adopted a serverless backend strategy, utilizing \textbf{Supabase} as the primary service provider.
+
+\subsubsection{Service Integration}
+The application interacted directly with Supabase for identity management (Auth), binary asset management (Storage), and data access (PostgREST). Privileged operations, specifically the \textbf{Razorpay} payment lifecycle (order creation and status verification), were implemented as \textbf{TypeScript/Deno} Edge Functions.
+
+\subsubsection{Persistence Layer}
+The \textbf{PostgreSQL} schema was evolved through versioned SQL migration files located within the \texttt{supabase/migrations/} directory. \textbf{Row-Level Security (RLS)} policies were iteratively tested against multiple user roles (Farmer vs. Consumer) to ensure strict data isolation. Media storage for product images and QR codes was integrated into the same cloud project, ensuring low-latency access to assets.
+
+\subsection{Deployment Environment}
+The production environment was bifurcated to leverage the strengths of specialized cloud providers.
+
+\subsubsection{Web Hosting and Distribution}
+The static SPA assets were deployed to \textbf{Vercel}, which provided automated CI/CD pipelines, HTTPS termination, and global \textbf{CDN} distribution. Environment variables were configured within the Vercel dashboard to securely link the frontend build to the live backend services.
+
+\subsubsection{Operational Synchrony}
+The operational strategy separated UI releases from backend updates. Frontend changes were redeployed via Vercel, while backend modifications—including schema migrations, RLS adjustments, and Edge Function updates—were synchronized directly with the Supabase project. This decoupled workflow ensured that production updates could be performed with minimal downtime and localized risk.
+
+\section{Results and Discussion}
+The implementation of \textbf{Farm Fresh Connect} demonstrates that a comprehensive marketplace architecture can be effectively realized by a small team using modern cloud-native tools.
+
+\subsection{Results}
+The project successfully delivered an end-to-end web prototype with the following functional milestones:
+
+\subsubsection{Core Marketplace Flow}
+Users can authenticate via \textbf{Supabase Auth}, while farmers are able to manage media-rich product listings stored in managed buckets. Consumers can navigate a complete purchase lifecycle—from browsing and cart management to secure checkout. The integration of \textbf{Razorpay} via \textbf{Supabase Edge Functions} allows for real-world online payment processing within a secure server-side boundary.
+
+\subsubsection{Tiered Access and Prime Membership}
+A significant outcome was the implementation of a \textit{per-farmer} Prime membership model for buyers. The \texttt{prime\_memberships} entity enables a paid access path where \textbf{restricted farmer contact details} (e.g., phone/address for coordination) are unlocked only after the buyer completes the Prime enrollment. In the current prototype, the Prime flow is implemented as a UI-driven ``payment'' step that inserts a membership row (INR~200) with a \texttt{purchase\_deadline} of three days. Prime status is then checked by querying \texttt{prime\_memberships} for the current user and farmer, and the product detail page conditionally reveals the farmer details card. The implemented logic is:
+\begin{itemize}
+    \item \textbf{Enrollment scope:} a buyer enrolls for Prime access \textit{for a specific farmer} (or seller profile).
+    \item \textbf{Activation data:} \texttt{amount\_paid}, \texttt{purchased\_at}, \texttt{purchase\_deadline}, and \texttt{is\_refunded} are stored per membership.
+    \item \textbf{Enforcement:} the UI hides gated fields by default, and Supabase RLS policies restrict users to viewing/creating only their own memberships.
+\end{itemize}
+This feature demonstrates tiered access control integrated alongside standard transactional logic.
+
+\subsubsection{Technical Validation}
+The prototype validates the "vertical slice" objective: a unified stack where the UI (Vercel), API and Security (Supabase RLS), and Payment boundaries (Edge Functions) work in concert. Location-aware discovery and direct enquiry channels further bridge the communication gap between growers and buyers.
+
+\subsection{Discussion}
+The development process provided several insights into the trade-offs of using a Backend-as-a-Service (BaaS) model for agricultural trade.
+
+\subsubsection{Security and Logic Density}
+The use of \textbf{Row-Level Security (RLS)} proved to be a robust mechanism for "security by default." However, implementation experience showed that RLS policies require rigorous multi-account testing to avoid subtle recursion errors or visibility leaks, particularly regarding farmer access to multi-seller orders.
+
+\subsubsection{Feature Depth vs. Prototyping}
+While the Prime membership feature introduces a realistic business model, its current implementation relies on client-side triggers for database insertion. For production-grade reliability, this should be unified with the audited \textbf{Razorpay} pipeline used for cart checkouts to ensure that membership activation is strictly verified on the server-side.
+
+\subsubsection{Scalability and Operational Gaps}
+As a prototype, the system utilizes synchronous writes to PostgreSQL for order ingestion. While efficient for demo-scale traffic, a live service would require transitioning to an asynchronous, event-driven model (e.g., message queues) to handle peak loads. Furthermore, production hardening would necessitate the inclusion of dispute resolution frameworks, automated refunds, and comprehensive audit logging beyond basic timestamps.
+
+\subsubsection{Summary of Implementation Success}
+Overall, the results confirm that the \textbf{React-Supabase-Vercel} stack is a highly effective choice for rapid marketplace development. It allows developers to focus on specialized features like location-aware discovery and tiered memberships while relying on managed infrastructure for core concerns like identity and persistence.
+
+\section{Conclusion and Future Work}
+
+\subsection{Conclusion}
+The \textbf{Farm Fresh Connect} project successfully delivers a functional, browser-based marketplace that bridges the gap between farmers and consumers. By leveraging a modern technical stack—comprising \textbf{React}, \textbf{TypeScript}, and \textbf{Vite} for the frontend, with \textbf{Supabase} and \textbf{Vercel} providing the backend and hosting infrastructure—the platform achieves a credible "vertical slice" of a production-ready system.
+
+The implementation proves that sophisticated features such as \textbf{Supabase Auth}, geographic discovery, and secure \textbf{Razorpay} integration via server-side \textbf{Edge Functions} can be managed by a small team without the overhead of a massive custom server footprint. Furthermore, the introduction of the \textbf{Prime membership} model demonstrates a viable path for monetizing direct farmer-consumer relationships. The primary lessons learned during development centered on the complexities of \textbf{Row-Level Security (RLS)} and data integrity, highlighting that the integrity of the data plane is as critical as the responsiveness of the user interface.
+
+\subsection{Future Work}
+While the current prototype serves as a robust foundation, several areas are identified for future hardening and expansion:
+
+\subsubsection{Operations and Trust}
+Immediate improvements would include the development of a formal order tracking system, encompassing handoff protocols and delivery verification. Implementing a seller verification workflow—utilizing government-issued identifiers or verified bank details—would further enhance the trust layer of the marketplace.
+
+\subsubsection{Compliance and Privacy}
+Future iterations should include a comprehensive data minimization audit to strictly define what information is accessible publicly versus what remains gated behind Prime memberships. Establishing documented consent frameworks and data retention policies will be essential if the platform is to transition from a prototype to a live service.
+
+\subsubsection{Architectural Evolution}
+To support higher transactional volumes, moving from synchronous database writes to an asynchronous, event-driven architecture using message queues or database webhooks would improve system resilience. Additionally, unifying all payment flows (including Prime activations) under a single audited gateway pipeline remains a key technical goal.
+
+\vspace{1em}
+\noindent In summary, \textbf{Farm Fresh Connect} provides a solid architectural base. Future development will focus on the maturation of financial logic, logistics, and governance rather than a redesign of the core technology stack.
+
+
+
+
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
+

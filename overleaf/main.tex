@@ -1,0 +1,87 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=blue,
+  citecolor=blue
+}
+
+\title{Farm Fresh Connect \\ \large Project Report}
+\author{Team}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document is an Overleaf-ready \LaTeX{} report template for the Farm Fresh Connect project. Replace the placeholder sections with your project-specific content (problem statement, system design, implementation, testing, results, and future work).
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Introduction}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Goal:} Connect farmers and consumers for buying/selling fresh produce.
+  \item \textbf{Scope:} Web application (Vite + React + TypeScript) with backend services (e.g., Supabase).
+\end{itemize}
+
+\section{Problem Statement}
+Describe the problem you are solving, the users, and why it matters.
+
+\section{Proposed Solution}
+Explain the overall approach and key features (authentication, product listings, cart/checkout, farmer profiles, location-based discovery, etc.).
+
+\section{System Architecture}
+\subsection{High-level architecture}
+Add a diagram or a short description of frontend, backend, database, storage, and any payment integration.
+
+\subsection{Tech stack}
+\begin{itemize}[leftmargin=*]
+  \item Frontend: React, TypeScript, Vite, Tailwind CSS, shadcn-ui
+  \item Backend: Supabase (Auth, Postgres, Storage, Edge Functions)
+\end{itemize}
+
+\section{Database Design}
+Include ER diagrams (as images) and describe key tables (profiles, products, cart, orders, enquiries, etc.).
+
+\section{Implementation}
+\subsection{Key modules}
+Summarize important modules/pages and their responsibilities.
+
+\subsection{Security}
+Discuss authentication, row-level security (RLS), and any access control decisions.
+
+\section{Testing}
+Describe your testing strategy, test cases, and results (manual/automated).
+
+\section{Results and Screenshots}
+Include important UI screenshots and outcomes. Example:
+
+%\begin{figure}[h]
+%  \centering
+%  \includegraphics[width=0.9\linewidth]{images/example.png}
+%  \caption{Example screenshot}
+%\end{figure}
+
+\section{Conclusion and Future Work}
+Summarize achievements and list future improvements.
+
+\section*{Links}
+\begin{itemize}[leftmargin=*]
+  \item Repository: \url{REPLACE_WITH_REPO_URL}
+\end{itemize}
+
+\end{document}
+
